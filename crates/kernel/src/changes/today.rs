@@ -95,6 +95,11 @@ pub fn activity(changes: &[Change], month: Date, zone: &TimeZone) -> Vec<Activit
             .entry(change.at.to_zoned_datetime(zone.clone()).date())
             .or_default() += 1;
     }
+    levels(&counts, month)
+}
+
+#[must_use]
+pub fn levels(counts: &BTreeMap<Date, usize>, month: Date) -> Vec<ActivityDay> {
     let days: Vec<Date> = month
         .first_of_month()
         .series(jiff::Span::new().days(1))

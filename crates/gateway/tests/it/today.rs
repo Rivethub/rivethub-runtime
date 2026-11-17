@@ -215,8 +215,8 @@ async fn today_is_the_days_sessions_with_the_changes_they_caused() {
             .map(|entry| entry.level)
     };
     assert_eq!(level("2026-09-21"), Some(4));
-    assert_eq!(level("2026-09-18"), Some(2));
-    assert_eq!(level("2026-09-20"), Some(0));
+    assert_eq!(level("2026-09-18"), Some(0));
+    assert_eq!(level("2026-09-20"), Some(4));
     assert_eq!(
         digest.recently_updated,
         [
@@ -244,7 +244,7 @@ async fn a_month_with_sessions_and_no_changes_still_lights_those_days() {
         digest
             .activity_by_day
             .iter()
-            .find(|entry| entry.date == day.parse::<NaiveDate>().unwrap())
+            .find(|entry| entry.date == day.parse::<Date>().unwrap())
             .map(|entry| entry.level)
     };
     assert_ne!(level("2026-09-21"), Some(0));
