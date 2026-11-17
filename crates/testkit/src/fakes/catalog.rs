@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use jiff::Timestamp;
 use kernel::memory::MemoryStoreError;
 use kernel::memory::SessionCatalog;
 use kernel::memory::SessionPage;
@@ -104,5 +105,18 @@ impl SessionCatalog for FakeSessionCatalog {
         _query: &kernel::memory::MessagesQuery,
     ) -> Result<kernel::memory::SessionMessages, MemoryStoreError> {
         Ok(kernel::memory::SessionMessages::default())
+    }
+
+    async fn captured(
+        &self,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> Result<Vec<(String, Timestamp)>, MemoryStoreError> {
+        Ok(self
+            .records
+            .iter()
+            .filter(|record| record.started_at >= start && record.started_at < end)
+            .map(|record| (record.id.to_string(), record.started_at))
+            .collect())
     }
 }

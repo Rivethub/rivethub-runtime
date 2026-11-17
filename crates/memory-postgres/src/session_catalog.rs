@@ -349,4 +349,28 @@ impl SessionCatalog for PostgresMemory {
     ) -> Result<kernel::memory::SessionMessages, MemoryStoreError> {
         Ok(self.session_messages(key, query).await?)
     }
+
+    async fn captured(
+        &self,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> Result<Vec<(String, Timestamp)>, MemoryStoreError> {
+        let rows: Vec<(String, jiff_sqlx::Timestamp)> = sqlx::query_as(
+            "SELECT c.session_key, c.created_at
+               FROM rh_conversations c
+              WHERE c.task_id IS NULL
+                AND c.session_key <> ''
+                AND c.created_at >= $1
+                AND c.created_at < $2",
+        )
+        .bind(crate::time::BindTime::bind_time(start))
+        .bind(crate::time::BindTime::bind_time(end))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|source| Error::operation("captured sessions", source))?;
+        Ok(rows
+            .into_iter()
+            .map(|(key, at)| (key, at.to_jiff()))
+            .collect())
+    }
 }
