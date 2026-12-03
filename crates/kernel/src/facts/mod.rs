@@ -1,7 +1,7 @@
 mod fields;
 mod state;
 
-use ::values::SessionId;
+use ::values::SessionKey;
 use async_trait::async_trait;
 use jiff::Timestamp;
 use thiserror::Error;
@@ -47,7 +47,7 @@ pub enum Said {
         pinned: bool,
     },
     Writer {
-        session: SessionId,
+        session: SessionKey,
         summary: Uuid,
         evidence: Option<Evidence>,
         settled: bool,
@@ -66,7 +66,7 @@ impl Said {
     }
 
     #[must_use]
-    pub const fn session(&self) -> Option<&SessionId> {
+    pub const fn session(&self) -> Option<&SessionKey> {
         match self {
             Self::You { .. } => None,
             Self::Writer { session, .. } => Some(session),
@@ -97,19 +97,19 @@ pub struct Claim {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SessionLink {
     pub entity: TopicId,
-    pub session: SessionId,
+    pub session: SessionKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityHistory {
     pub at: Timestamp,
     pub sentence: String,
-    pub session: Option<SessionId>,
+    pub session: Option<SessionKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FactSession {
-    pub session: SessionId,
+    pub session: SessionKey,
     pub title: Option<String>,
     pub started_at: Timestamp,
     pub last_at: Timestamp,
@@ -125,7 +125,7 @@ pub trait FactStore: Send + Sync {
 
     async fn session_links(&self) -> Result<Vec<SessionLink>, FactError>;
 
-    async fn fact_sessions(&self, sessions: &[SessionId]) -> Result<Vec<FactSession>, FactError>;
+    async fn fact_sessions(&self, sessions: &[SessionKey]) -> Result<Vec<FactSession>, FactError>;
 
     async fn entity_history(&self, entity: TopicId) -> Result<Vec<EntityHistory>, FactError>;
 }
