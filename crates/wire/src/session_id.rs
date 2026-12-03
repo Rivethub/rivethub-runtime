@@ -4,7 +4,7 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use percent_encoding::percent_decode_str;
 use thiserror::Error;
 
-pub use values::{ImportKey, SessionId, SessionIdError, SessionKey, SessionKeyError};
+pub use values::{ImportKey, SessionId, SessionIdError, SessionKey, SessionKeyError, SourceKey};
 
 const SEGMENT: GeneralPurpose = GeneralPurpose::new(
     &alphabet::URL_SAFE,
@@ -53,13 +53,17 @@ pub fn decode_segment(segment: &str) -> Result<DecodedSegment, SegmentError> {
         Err(_) => segment,
     };
     if let Ok(key) = text.parse::<SessionKey>() {
-        return Ok(DecodedSegment {
-            requested: text.to_owned(),
-            session: match key {
-                SessionKey::Harness(session) => SessionRef::Canonical(session),
-                SessionKey::Import(key) => SessionRef::Import(key),
-            },
-        });
+        let addressed = match key {
+            SessionKey::Harness(session) => Some(SessionRef::Canonical(session)),
+            SessionKey::Import(key) => Some(SessionRef::Import(key)),
+            SessionKey::Source(_) => None,
+        };
+        if let Some(session) = addressed {
+            return Ok(DecodedSegment {
+                requested: text.to_owned(),
+                session,
+            });
+        }
     }
     if let Some(canonical) = canonical_from_base64(text) {
         return Ok(DecodedSegment {

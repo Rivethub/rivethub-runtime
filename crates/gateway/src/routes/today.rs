@@ -335,7 +335,7 @@ impl DaySessions {
             .into_iter()
             .filter_map(|(key, seen)| match key {
                 SessionKey::Harness(session) => Some((session, seen.shared_with)),
-                SessionKey::Import(_) => None,
+                SessionKey::Import(_) | SessionKey::Source(_) => None,
             })
             .collect();
         Ok(Self {

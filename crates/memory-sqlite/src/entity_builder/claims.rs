@@ -6,7 +6,7 @@ use kernel::topics::TopicId;
 use kernel::wiki::entity_pass::{EntityStoreError, FactState, LiveFact, PreparedFact};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use uuid::Uuid;
-use wire::session_id::SessionId;
+use wire::session_id::SessionKey;
 
 use super::{error, query};
 use crate::facts;
@@ -103,7 +103,7 @@ fn same(
     conn: &Connection,
     entity: Uuid,
     key: &FactKey,
-    session: &SessionId,
+    session: &SessionKey,
     value: &FactValue,
 ) -> Result<bool, EntityStoreError> {
     conn.query_row(
@@ -121,7 +121,7 @@ fn same(
     .map_err(query)
 }
 
-fn session(conn: &Connection, summary: Uuid) -> Result<SessionId, EntityStoreError> {
+fn session(conn: &Connection, summary: Uuid) -> Result<SessionKey, EntityStoreError> {
     let key: Option<String> = conn.query_row(
         "SELECT c.session_key FROM ros_summaries s JOIN ros_conversations c ON c.id = s.conversation_id
          WHERE s.id = ?1", [summary.to_string()], |row| row.get(0),

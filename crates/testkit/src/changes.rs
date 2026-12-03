@@ -93,7 +93,8 @@ where
     S: TopicStore + FactStore + DecisionStore + MemoryStore + SummaryStore,
 {
     let filed = session(FILED)?;
-    let summary = crate::facts::summarized(store, &filed, "Review backup retention").await?;
+    let summary =
+        crate::facts::summarized(store, filed.as_str(), "Review backup retention").await?;
     let backups = topic(store, "Backups", TopicKind::Work, None, 1).await?;
     let jobs = topic(store, "Backup jobs", TopicKind::Work, None, 2).await?;
     let nas = topic(
@@ -119,7 +120,7 @@ where
             key: FactKey::new("retention")?,
             value: FactValue::new("14 days")?,
             said: Said::Writer {
-                session: filed.clone(),
+                session: filed.clone().into(),
                 summary,
                 evidence: Evidence::quote("raised retention to 14 days"),
                 settled: false,

@@ -14,7 +14,7 @@ use kernel::facts::FactValue;
 use kernel::facts::NewClaim;
 use kernel::facts::Said;
 use kernel::facts::SessionLink;
-use kernel::filing::conversation_keys;
+use kernel::filing::stored_keys;
 use kernel::memory::Provenance;
 use kernel::owner::Owner;
 use kernel::topics::TopicId;
@@ -23,7 +23,7 @@ use sqlx::types::Json;
 use uuid::Uuid;
 use wire::JsonObject;
 use wire::capture::IMPORTED_SESSION_PREFIX;
-use wire::session_id::SessionId;
+use wire::session_id::SessionKey;
 
 use crate::PostgresMemory;
 use crate::error::Error;
@@ -145,7 +145,8 @@ fn said(row: &ClaimRow) -> Result<Said, FactError> {
             pinned: row.pinned,
         }),
         ("wiki-writer", Some(session), Some(summary)) => Ok(Said::Writer {
-            session: SessionId::from_str(session).map_err(|error| stored("fact session", error))?,
+            session: SessionKey::from_str(session)
+                .map_err(|error| stored("fact session", error))?,
             summary,
             evidence: row.evidence.as_deref().and_then(Evidence::quote),
             settled: row.settled,
@@ -327,18 +328,18 @@ impl FactStore for PostgresMemory {
             .map(|(entity, session)| {
                 Ok(SessionLink {
                     entity: TopicId::from_uuid(entity),
-                    session: SessionId::from_str(&session)
+                    session: SessionKey::from_str(&session)
                         .map_err(|error| stored("fact session", error))?,
                 })
             })
             .collect()
     }
 
-    async fn fact_sessions(&self, sessions: &[SessionId]) -> Result<Vec<FactSession>, FactError> {
+    async fn fact_sessions(&self, sessions: &[SessionKey]) -> Result<Vec<FactSession>, FactError> {
         let mut found = Vec::new();
         for session in sessions {
             let row = sqlx::query_as::<_, SessionRow>(SESSION_SQL)
-                .bind(conversation_keys(session))
+                .bind(stored_keys(session.as_str()))
                 .bind(IMPORTED_SESSION_PREFIX)
                 .fetch_one(&self.pool)
                 .await
@@ -372,7 +373,7 @@ impl FactStore for PostgresMemory {
 fn history_line(row: HistoryRow) -> Result<EntityHistory, FactError> {
     let session = match row.session_key.filter(|key| !key.is_empty()) {
         Some(key) => Some(
-            SessionId::from_str(&key).map_err(|error| stored("entity history session", error))?,
+            SessionKey::from_str(&key).map_err(|error| stored("entity history session", error))?,
         ),
         None => None,
     };

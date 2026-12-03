@@ -14,7 +14,7 @@ use kernel::facts::FactValue;
 use kernel::facts::NewClaim;
 use kernel::facts::Said;
 use kernel::facts::SessionLink;
-use kernel::filing::conversation_keys;
+use kernel::filing::stored_keys;
 use kernel::memory::Provenance;
 use kernel::owner::Owner;
 use kernel::topics::TopicId;
@@ -23,7 +23,7 @@ use rusqlite::OptionalExtension as _;
 use rusqlite::params;
 use uuid::Uuid;
 use wire::capture::IMPORTED_SESSION_PREFIX;
-use wire::session_id::SessionId;
+use wire::session_id::SessionKey;
 
 use crate::SqliteStore;
 use crate::error::SqliteError;
@@ -114,7 +114,7 @@ fn said(row: &ClaimRow) -> Result<Said, FactError> {
             pinned: row.pinned,
         }),
         ("wiki-writer", Some(session), Some(summary)) => Ok(Said::Writer {
-            session: SessionId::from_str(session)
+            session: SessionKey::from_str(session)
                 .map_err(|error| invalid("fact session", error))?,
             summary: Uuid::parse_str(summary).map_err(|error| invalid("fact summary", error))?,
             evidence: row.evidence.as_deref().and_then(Evidence::quote),
@@ -212,8 +212,8 @@ pub(crate) fn insert(conn: &Connection, claim: &NewClaim) -> Result<(), FactErro
     Ok(())
 }
 
-fn session_row(conn: &Connection, session: &SessionId) -> Result<Option<FactSession>, FactError> {
-    let keys = serde_json::to_string(&conversation_keys(session))
+fn session_row(conn: &Connection, session: &SessionKey) -> Result<Option<FactSession>, FactError> {
+    let keys = serde_json::to_string(&stored_keys(session.as_str()))
         .map_err(|error| invalid("session keys", error))?;
     let row: (
         Option<String>,
@@ -338,7 +338,7 @@ impl FactStore for SqliteStore {
                     Ok(SessionLink {
                         entity: TopicId::from_str(&entity)
                             .map_err(|error| invalid("fact entity", error))?,
-                        session: SessionId::from_str(&session)
+                        session: SessionKey::from_str(&session)
                             .map_err(|error| invalid("fact session", error))?,
                     })
                 })
@@ -347,7 +347,7 @@ impl FactStore for SqliteStore {
         .await
     }
 
-    async fn fact_sessions(&self, sessions: &[SessionId]) -> Result<Vec<FactSession>, FactError> {
+    async fn fact_sessions(&self, sessions: &[SessionKey]) -> Result<Vec<FactSession>, FactError> {
         let sessions = sessions.to_vec();
         self.facts("fact sessions", move |conn| {
             let mut found = Vec::new();
@@ -402,7 +402,7 @@ fn history(conn: &Connection, entity: TopicId) -> Result<Vec<EntityHistory>, Fac
             session: session
                 .filter(|key| !key.is_empty())
                 .as_deref()
-                .map(SessionId::from_str)
+                .map(SessionKey::from_str)
                 .transpose()
                 .map_err(|error| invalid("entity history session", error))?,
         })
