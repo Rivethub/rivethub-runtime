@@ -16,6 +16,7 @@ use kernel::topics::TopicId;
 use uuid::Uuid;
 use values::HarnessId;
 use values::SessionId;
+use values::SessionKey;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -23,11 +24,12 @@ fn hours(count: i64) -> Timestamp {
     Timestamp::UNIX_EPOCH + values::time::elapsed_days(20_000) + SignedDuration::from_hours(count)
 }
 
-fn session(n: u8) -> SessionId {
+fn session(n: u8) -> SessionKey {
     SessionId::new(
         HarnessId::ClaudeCode,
         &format!("00000000-0000-4000-8000-0000000000{n:02}"),
     )
+    .into()
 }
 
 struct Key {
@@ -130,7 +132,7 @@ fn agreeing_sources_support_the_value_from_its_first_claim() -> TestResult {
     ];
     let state = only(&claims, None);
     assert_eq!(state.since, hours(0));
-    let supporting: Vec<&SessionId> = state.sources.iter().map(|source| &source.session).collect();
+    let supporting: Vec<&SessionKey> = state.sources.iter().map(|source| &source.session).collect();
     assert_eq!(supporting, [&session(2), &session(1)], "newest first");
     Ok(())
 }

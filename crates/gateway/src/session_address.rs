@@ -38,6 +38,8 @@ pub(crate) async fn resolve_captured(
 ) -> Result<SessionId, ApiError> {
     match resolve(gateway, segment).await? {
         SessionKey::Harness(session) => Ok(session),
-        SessionKey::Import(_) => Err(ApiError::Unprocessable(RECEIVED_UNFILED.to_owned())),
+        SessionKey::Import(_) | SessionKey::Source(_) => {
+            Err(ApiError::Unprocessable(RECEIVED_UNFILED.to_owned()))
+        }
     }
 }

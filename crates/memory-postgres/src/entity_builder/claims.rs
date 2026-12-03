@@ -18,7 +18,7 @@ use sqlx::PgConnection;
 use sqlx::Postgres;
 use sqlx::Transaction;
 use uuid::Uuid;
-use wire::session_id::SessionId;
+use wire::session_id::SessionKey;
 
 use crate::facts;
 
@@ -92,7 +92,7 @@ pub(super) async fn assert_snapshot(
     #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
     let by = Owner::new(owner.to_owned()).ok();
     let now = Timestamp::now();
-    let mut sessions: HashMap<Uuid, SessionId> = HashMap::new();
+    let mut sessions: HashMap<Uuid, SessionKey> = HashMap::new();
     for fact in snapshot {
         #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
         let Ok(key) = FactKey::new(&fact.attribute) else {
@@ -181,7 +181,7 @@ async fn same_claim(
 async fn session_for(
     conn: &mut PgConnection,
     summary: Uuid,
-) -> Result<SessionId, EntityStoreError> {
+) -> Result<SessionKey, EntityStoreError> {
     let key: Option<String> = sqlx::query_scalar(
         "SELECT c.session_key
            FROM rh_summaries s
@@ -197,9 +197,9 @@ async fn session_for(
             format!("summary {summary} has no session"),
         ))));
     };
-    key.parse::<SessionId>().map_err(|error| {
+    key.parse::<SessionKey>().map_err(|error| {
         EntityStoreError::Query(Box::new(std::io::Error::other(format!(
-            "summary {summary} session is not a session id: {error}"
+            "summary {summary} session is not a session key: {error}"
         ))))
     })
 }

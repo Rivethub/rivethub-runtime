@@ -9070,7 +9070,7 @@
     "SessionMention": {
       "properties": {
         "id": {
-          "$ref": "#/$defs/SessionId"
+          "$ref": "#/$defs/SessionKey"
         },
         "title": {
           "type": "string"

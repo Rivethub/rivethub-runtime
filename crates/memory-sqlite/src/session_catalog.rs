@@ -221,7 +221,7 @@ impl Row {
         let updated = time::stored(&self.updated, "ros_conversations.updated_at")?;
         let origin = match id {
             SessionKey::Import(_) => Some(import_origin(self.import_settings.as_deref())?),
-            SessionKey::Harness(_) => None,
+            SessionKey::Harness(_) | SessionKey::Source(_) => None,
         };
         Ok(SessionRecord {
             owner: None,

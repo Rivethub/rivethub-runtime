@@ -15,7 +15,7 @@ use wire::gateway::review::ReviewGroup;
 use wire::gateway::review::ReviewItem;
 use wire::gateway::review::ReviewOption;
 use wire::gateway::review::SubjectRef;
-use wire::session_id::SessionId;
+use wire::session_id::SessionKey;
 
 use super::Action;
 use super::Item;
@@ -62,12 +62,12 @@ pub(super) async fn items(
                 .map(|review| (entity, review)),
         );
     }
-    let sessions: BTreeSet<SessionId> = found
+    let sessions: BTreeSet<SessionKey> = found
         .iter()
         .flat_map(|(_, review)| &review.quotes)
         .map(|quote| quote.support.session.clone())
         .collect();
-    let sessions: Vec<SessionId> = sessions.into_iter().collect();
+    let sessions: Vec<SessionKey> = sessions.into_iter().collect();
     let titles = Titles::of(&store.fact_sessions(&sessions).await.map_err(map::error)?);
     Ok(found
         .into_iter()
