@@ -593,8 +593,8 @@ fn dsh_connect_wires_capture_and_recall_for_every_profile() -> TestResult {
         outcome.diff
     );
     let patch = machine.read(".dsh/cordis.patch.yml")?;
-    let client = fs::canonicalize(
-        machine.path("bin/node_modules/@deepseek-ai/dsh-mcp-client/lib/index.js"),
+    let client = config::fs::canonical_path(
+        &machine.path("bin/node_modules/@deepseek-ai/dsh-mcp-client/lib/index.js"),
     )?;
     assert!(patch.contains(&client.display().to_string()), "{patch}");
     assert!(patch.contains("serverName: rivethub"), "{patch}");
@@ -785,7 +785,9 @@ fn isolated_dsh_install(machine: &Machine) -> Result<PathBuf, Box<dyn std::error
     )?;
     fs::create_dir_all(machine.path("install/node_modules/.bin"))?;
     fs::write(machine.path("install/node_modules/.bin/dsh"), "#!/bin/sh\n")?;
-    Ok(fs::canonicalize(store.join("dsh-mcp-client/lib/index.js"))?)
+    Ok(config::fs::canonical_path(
+        &store.join("dsh-mcp-client/lib/index.js"),
+    )?)
 }
 
 #[cfg(unix)]
