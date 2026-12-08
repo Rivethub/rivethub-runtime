@@ -106,6 +106,68 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
 
+  windows:
+    name: Windows (rh build, non-Postgres tests)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.99.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
+        with:
+          tool: cargo-nextest
+      - name: Build rh and rivethub-migrate
+        run: cargo build --locked -p rivethub --bin rh -p cli --bin rivethub-migrate
+      - name: Compile workspace tests
+        run: cargo test --workspace --no-run --locked
+      - name: Non-Postgres tests
+        run: |
+          cargo nextest run --locked --no-fail-fast \
+            -p values -p wire -p config -p kernel -p testkit -p wiki-files \
+            -p providers -p harness-acp -p mcp -p capture -p gateway -p workers
+      - name: SQLite and runtime tests
+        run: |
+          cargo nextest run --locked --no-fail-fast \
+            -p memory-sqlite -p cli -p rivethub \
+            -E 'not (test(search_parity) | test(trigrams::parity) | (package(cli) & (test(memory::transfer) | test(/^bundle_import::/) | test(/^cleanup_guard::/) | test(/^db::/) | test(/^maintenance_/) | test(/^memory::/) | test(/^memory_bundle::/) | test(/^memory_jobs/) | test(/^migrate_binary::/) | test(/^share::/) | test(/^share_hub::/) | test(/^wiki_/) | test(/^worker_pause::/))) | (package(rivethub) & (test(composition::identities::tests) | test(/^capture_settlement::/) | test(/^cli_provider::worker::/) | test(/^db_resilience::/) | test(/^doctor::/) | test(/^e2e::/) | test(/^entity_pages::/) | test(/^mcp_memory::/) | test(/^node_name::/) | test(/^roots::/) | test(/^team::/) | test(/^team_recall::/) | test(/^top_down_summarizer::/) | test(/^topics::/) | test(/^wiki::/))))'
+      - name: Smoke test rh.exe without WSL
+        run: |
+          smoke=$(cygpath -m "$RUNNER_TEMP/smoke")
+          mkdir -p "$smoke/home/.rivethub"
+          unset HOME
+          export USERPROFILE="$smoke/home"
+          cat > "$smoke/home/.rivethub/config.yaml" <<EOF
+          runtime:
+            workspace: $smoke/home
+            default_agent: main
+          agents:
+            main:
+              provider: local
+          providers:
+            local:
+              type: openai-compatible
+              base_url: http://127.0.0.1:1/v1
+              model: smoke
+          memory:
+            backend: sqlite
+            sqlite:
+              path: $smoke/home/memory.sqlite
+          EOF
+          ./target/debug/rh.exe db migrate
+          ./target/debug/rh.exe doctor | tr -d '\r' | tee "$smoke/doctor.txt"
+          grep -q '^pass: memory' "$smoke/doctor.txt"
+          ./target/debug/rh.exe local --ensure --no-lan --wait 30
+          ./target/debug/rh.exe status | tr -d '\r' | tee "$smoke/status.txt"
+          grep -q 'RivetHub is running' "$smoke/status.txt"
+          ./target/debug/rh.exe stop
+
+
   rust:
     name: Tests (coverage) and build
     runs-on: ubuntu-latest
