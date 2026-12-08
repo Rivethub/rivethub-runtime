@@ -29,11 +29,14 @@ impl Installation {
         if !binary.is_absolute() || binary.components().any(|part| part == Component::ParentDir) {
             return Err(UpdateError::Path(binary));
         }
-        let directory = config::fs::canonical_path(
-            binary
-                .parent()
-                .ok_or_else(|| UpdateError::Path(binary.clone()))?,
-        )?;
+        let raw_parent = binary
+            .parent()
+            .ok_or_else(|| UpdateError::Path(binary.clone()))?;
+        let file_name = binary
+            .file_name()
+            .ok_or_else(|| UpdateError::Path(binary.clone()))?;
+        let directory = config::fs::canonical_path(raw_parent)?;
+        let binary = directory.join(file_name);
         regular(&directory, &binary)?;
         let lock_path = directory.join(".rh-update.lock");
         let lock = lock(&lock_path)?;

@@ -73,16 +73,21 @@ pub fn canonical_path(path: &Path) -> io::Result<PathBuf> {
 
 #[cfg(windows)]
 mod windows_acl {
+    use std::collections::hash_map::RandomState;
     use std::ffi::OsString;
-    use std::fs::File;
-    use std::io;
+    use std::fs::{File, OpenOptions};
+    use std::hash::BuildHasher as _;
+    use std::io::{self, Write as _};
     use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use win_custody::{ObjectSecurityDescriptor, OwnedSid, SecurityDescriptor};
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 
     static OWNER_SID: OnceLock<String> = OnceLock::new();
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -130,16 +135,34 @@ mod windows_acl {
             .map(PathBuf::from)
             .unwrap_or_else(|| parent.to_path_buf());
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let restore_path =
-            temp_root.join(format!("rh-acl-restore-{}-{seq}.tmp", std::process::id()));
+        let nonce = RandomState::new().hash_one((std::process::id(), seq));
+        let restore_path = temp_root.join(format!(
+            "rh-acl-restore-{}-{seq}-{nonce:016x}.tmp",
+            std::process::id()
+        ));
+        let mut restore_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(&restore_path)?;
         let _cleanup = TempCleanup(restore_path.clone());
+        restrict(&restore_path, false)?;
+        if is_shared_handle(&restore_file)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "temporary ACL restore file retained shared Windows ACL",
+            ));
+        }
         let mut content = OsString::from(name);
         content.push(format!("\r\nD:P(A;OICI;FA;;;{sid})\r\n"));
         let mut bytes = Vec::with_capacity(content.len().saturating_mul(2));
         for code in content.encode_wide() {
             bytes.extend_from_slice(&code.to_le_bytes());
         }
-        std::fs::write(&restore_path, bytes)?;
+        restore_file.write_all(&bytes)?;
+        restore_file.sync_all()?;
+        drop(restore_file);
         let output = Command::new(icacls_exe())
             .arg(parent)
             .arg("/restore")
@@ -153,11 +176,14 @@ mod windows_acl {
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
-        let descriptor = ObjectSecurityDescriptor::query_file(&canonical)?;
-        if dacl_is_shared(&descriptor, sid)? {
+        let dir_handle = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&canonical)?;
+        if is_shared_handle(&dir_handle)? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "directory retained shared Windows ACL after restriction",
+                "directory retained shared Windows ACL or unexpected owner after restriction",
             ));
         }
         Ok(())

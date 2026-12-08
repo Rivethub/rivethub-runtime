@@ -26,11 +26,8 @@ pub fn write_stop_marker(state_dir: &Path, pid: u32) -> std::io::Result<PathBuf>
     static STOP_SEQ: AtomicU64 = AtomicU64::new(0);
     let marker = stop_marker_path(state_dir, pid);
     if let Some(parent) = marker.parent() {
-        let existed = parent.exists();
         std::fs::create_dir_all(parent)?;
-        if !existed {
-            config::fs::set_private_dir(parent)?;
-        }
+        config::fs::set_private_dir(parent)?;
     }
     let seq = STOP_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut staged_os = marker.as_os_str().to_os_string();
