@@ -128,7 +128,12 @@ impl Installation {
             }
             return Err(install_err);
         }
-        sweep_displaced_windows_files(&self.directory);
+        let targets: Vec<&str> = [self.binary.file_name(), migration.file_name()]
+            .into_iter()
+            .flatten()
+            .filter_map(std::ffi::OsStr::to_str)
+            .collect();
+        sweep_displaced_windows_files(&self.directory, &targets);
         Ok(())
     }
 }
@@ -139,8 +144,30 @@ fn previous_path(path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const DISPLACED_MARKER: &str = ".displaced.";
+
+#[cfg(any(windows, test))]
+fn is_displaced_name(name: &str, targets: &[&str]) -> bool {
+    if targets.contains(&name) {
+        return false;
+    }
+    targets.iter().any(|target| {
+        let Some(rest) = name.strip_prefix(target) else {
+            return false;
+        };
+        let Some(suffix) = rest.strip_prefix(DISPLACED_MARKER) else {
+            return false;
+        };
+        let Some((pid, seq)) = suffix.split_once('.') else {
+            return false;
+        };
+        !pid.is_empty()
+            && pid.bytes().all(|byte| byte.is_ascii_digit())
+            && !seq.is_empty()
+            && seq.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
 
 #[cfg(windows)]
 fn displaced_path(target: &Path) -> PathBuf {
@@ -154,14 +181,14 @@ fn displaced_path(target: &Path) -> PathBuf {
 }
 
 #[cfg(windows)]
-fn sweep_displaced_windows_files(directory: &Path) {
+fn sweep_displaced_windows_files(directory: &Path, targets: &[&str]) {
     if let Ok(entries) = std::fs::read_dir(directory) {
         for entry in entries.flatten() {
             let path = entry.path();
             let matches = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.contains(DISPLACED_MARKER));
+                .is_some_and(|name| is_displaced_name(name, targets));
             if matches {
                 drop(std::fs::remove_file(path));
             }
@@ -355,5 +382,32 @@ mod tests {
         assert_eq!(std::fs::read(&binary)?, b"old-rh");
         assert_eq!(std::fs::read(&migration)?, b"old-migrate");
         Ok(())
+    }
+
+    #[test]
+    fn displaced_name_matches_only_target_prefix_and_numeric_suffix() {
+        let targets = ["rh.exe", "rivethub-migrate.exe"];
+        assert!(super::is_displaced_name(
+            "rh.exe.displaced.1234.0",
+            &targets
+        ));
+        assert!(super::is_displaced_name(
+            "rivethub-migrate.exe.displaced.99.42",
+            &targets
+        ));
+        for rejected in [
+            "rh.exe",
+            "rh.displaced.exe",
+            "other.exe.displaced.1234.0",
+            "rh.exe.displaced.1234",
+            "rh.exe.displaced.1234.0.bak",
+            "rh.exe.displaced.abc.0",
+        ] {
+            assert!(!super::is_displaced_name(rejected, &targets), "{rejected}");
+        }
+        assert!(!super::is_displaced_name(
+            "rh.displaced.1.0.exe",
+            &["rh.displaced.1.0.exe", "rivethub-migrate.exe"]
+        ));
     }
 }

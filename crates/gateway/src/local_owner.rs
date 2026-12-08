@@ -7,6 +7,8 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -168,6 +170,8 @@ fn write_temp(path: &Path, token: &OwnerToken) -> Result<PathBuf, TokenError> {
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     options.mode(OWNER_ONLY);
+    #[cfg(windows)]
+    options.share_mode(0);
     let mut file = options.open(&temp).map_err(|error| io(&temp, error))?;
     #[cfg(windows)]
     if let Err(error) = config::fs::set_private_file(&temp).and_then(|()| {

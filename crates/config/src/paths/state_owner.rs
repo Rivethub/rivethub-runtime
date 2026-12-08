@@ -139,6 +139,16 @@ pub(super) fn claim(directory: &Path, pid: u32) -> Result<NodeClaim, StateError>
         }
         Err(error) => return Err(error),
     };
+    crate::fs::set_private_file(&lock_path).map_err(|source| inspect(&lock_path, source))?;
+    if crate::fs::is_shared_file_handle(&lock_file).map_err(|source| inspect(&lock_path, source))? {
+        return Err(inspect(
+            &lock_path,
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "node lock file retained shared Windows ACL",
+            ),
+        ));
+    }
     let other_locks = match check_windows_with_lock(directory, Some(&lock_path)) {
         Ok(locks) => locks,
         Err(StateError::LiveOwner { path, pid }) if path == pid_path => {
@@ -155,6 +165,7 @@ pub(super) fn claim(directory: &Path, pid: u32) -> Result<NodeClaim, StateError>
     match rewrite(&mut pid_file, &pid_path, pid) {
         Ok(()) => {
             drop(pid_file);
+            crate::fs::set_private_file(&pid_path).map_err(|source| inspect(&pid_path, source))?;
             write_windows_identity(&identity_path, pid)?;
             Ok(NodeClaim::hold(lock_file, pid_path, identity_path))
         }
@@ -167,6 +178,8 @@ pub(super) fn claim(directory: &Path, pid: u32) -> Result<NodeClaim, StateError>
 
 #[cfg(windows)]
 fn write_windows_identity(identity_path: &Path, pid: u32) -> Result<(), StateError> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
     let creation_time =
         match win_custody::Process::open(pid, win_custody::ProcessAccess::QueryLimited)
             .and_then(|process| process.creation_time())
@@ -182,11 +195,29 @@ fn write_windows_identity(identity_path: &Path, pid: u32) -> Result<(), StateErr
         }
         return Ok(());
     };
-    let mut file = open_no_follow(
-        identity_path,
-        OpenOptions::new().write(true).create(true).truncate(true),
-    )
-    .map_err(|source| inspect(identity_path, source))?;
+    if let Err(source) = std::fs::remove_file(identity_path)
+        && source.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(inspect(identity_path, source));
+    }
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .share_mode(0);
+    let mut file =
+        open_no_follow(identity_path, &options).map_err(|source| inspect(identity_path, source))?;
+    crate::fs::set_private_file(identity_path).map_err(|source| inspect(identity_path, source))?;
+    if crate::fs::is_shared_file_handle(&file).map_err(|source| inspect(identity_path, source))? {
+        return Err(inspect(
+            identity_path,
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "node identity file retained shared Windows ACL",
+            ),
+        ));
+    }
     writeln!(file, "{pid} {created}").map_err(|source| inspect(identity_path, source))?;
     file.sync_all()
         .map_err(|source| inspect(identity_path, source))?;
@@ -201,6 +232,9 @@ pub(super) fn read_node_identity(directory: &Path) -> std::io::Result<Option<(u3
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
+    if crate::fs::is_shared_file_handle(&file)? {
+        return Ok(None);
+    }
     let mut text = String::new();
     Read::by_ref(&mut file)
         .take(129)
@@ -229,6 +263,10 @@ pub(super) fn is_node_lock_held(directory: &Path) -> std::io::Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
+    #[cfg(windows)]
+    if crate::fs::is_shared_file_handle(&file)? {
+        return Ok(false);
+    }
     match file.try_lock() {
         Ok(()) => Ok(false),
         Err(std::fs::TryLockError::WouldBlock) => Ok(true),

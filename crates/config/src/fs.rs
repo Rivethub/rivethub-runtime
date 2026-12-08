@@ -75,7 +75,8 @@ pub fn canonical_path(path: &Path) -> io::Result<PathBuf> {
 mod windows_acl {
     use std::fs::File;
     use std::io;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
     use std::sync::OnceLock;
 
     use win_custody::{ObjectSecurityDescriptor, OwnedSid, SecurityDescriptor};
@@ -84,12 +85,37 @@ mod windows_acl {
 
     pub(super) fn restrict(path: &Path, is_dir: bool) -> io::Result<()> {
         let sid = current_user_sid()?;
+        if is_dir && std::fs::read_dir(path)?.next().is_some() {
+            let grant = format!("*{sid}:(OI)(CI)(F)");
+            let output = Command::new(icacls_exe())
+                .arg(path)
+                .args(["/inheritance:r", "/grant:r", &grant, "/q"])
+                .output()?;
+            if !output.status.success() {
+                return Err(io::Error::other(format!(
+                    "icacls failed for {}: {}",
+                    path.display(),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+            return Ok(());
+        }
         let sddl = if is_dir {
             format!("D:P(A;OICI;FA;;;{sid})")
         } else {
             format!("D:P(A;;FA;;;{sid})")
         };
         SecurityDescriptor::from_sddl(&sddl)?.apply_to_tree(path, true)
+    }
+
+    fn icacls_exe() -> PathBuf {
+        let env = crate::Environment::from_process();
+        let root = env
+            .get("SystemRoot")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        root.join("System32").join("icacls.exe")
     }
 
     pub(super) fn is_shared_handle(file: &File) -> io::Result<bool> {

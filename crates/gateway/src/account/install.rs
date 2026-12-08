@@ -2,6 +2,8 @@ use jiff::civil::Date;
 use std::io::Write as _;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -66,12 +68,15 @@ impl AccountFiles {
 }
 
 pub(crate) fn private_folder(path: &Path) -> Result<(), AccountError> {
+    let existed = path.exists();
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     builder.mode(0o700);
     builder.create(path)?;
-    config::fs::set_private_dir(path)?;
+    if !existed {
+        config::fs::set_private_dir(path)?;
+    }
     Ok(())
 }
 
@@ -86,6 +91,8 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), AccountErro
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
+    #[cfg(windows)]
+    options.share_mode(0);
     let mut file = options.open(&staged)?;
     #[cfg(windows)]
     if let Err(error) = config::fs::set_private_file(&staged).and_then(|()| {
