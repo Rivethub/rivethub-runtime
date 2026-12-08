@@ -147,7 +147,7 @@ fn read_file(path: &Path) -> Result<Option<OwnerToken>, TokenError> {
         }
     }
     #[cfg(windows)]
-    if config::fs::is_shared_file(path).map_err(|error| io(path, error))? {
+    if config::fs::is_shared_file_handle(&file).map_err(|error| io(path, error))? {
         return Err(TokenError::Shared {
             path: path.to_path_buf(),
             mode: 0,
@@ -165,27 +165,25 @@ fn write_temp(path: &Path, token: &OwnerToken) -> Result<PathBuf, TokenError> {
     getrandom::fill(&mut suffix).map_err(|error| TokenError::Random(error.to_string()))?;
     let temp = path.with_extension(format!("{}.tmp", hex::encode(suffix)));
     let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+    options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     options.mode(OWNER_ONLY);
-    let file = options.open(&temp).map_err(|error| io(&temp, error))?;
+    let mut file = options.open(&temp).map_err(|error| io(&temp, error))?;
     #[cfg(windows)]
-    let mut file = {
+    if let Err(error) = config::fs::set_private_file(&temp).and_then(|()| {
+        if config::fs::is_shared_file_handle(&file)? {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "staged local owner token retained shared Windows ACL",
+            ))
+        } else {
+            Ok(())
+        }
+    }) {
         drop(file);
-        if let Err(error) = config::fs::set_private_file(&temp) {
-            drop(std::fs::remove_file(&temp));
-            return Err(io(&temp, error));
-        }
-        match OpenOptions::new().write(true).open(&temp) {
-            Ok(file) => file,
-            Err(error) => {
-                drop(std::fs::remove_file(&temp));
-                return Err(io(&temp, error));
-            }
-        }
-    };
-    #[cfg(not(windows))]
-    let mut file = file;
+        drop(std::fs::remove_file(&temp));
+        return Err(io(&temp, error));
+    }
     let written = file
         .write_all(token.expose().as_bytes())
         .and_then(|()| file.sync_all());

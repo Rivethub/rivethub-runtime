@@ -11,6 +11,8 @@ use crate::StateError;
 
 #[cfg(windows)]
 const PID_LOCK_FILE_NAME: &str = "rivethub.pid.lock";
+#[cfg(windows)]
+const PID_IDENTITY_FILE_NAME: &str = "rivethub.pid.identity";
 
 #[cfg(unix)]
 fn open_no_follow(path: &Path, options: &mut OpenOptions) -> std::io::Result<File> {
@@ -125,6 +127,7 @@ pub(super) fn claim(directory: &Path, pid: u32) -> Result<NodeClaim, StateError>
 pub(super) fn claim(directory: &Path, pid: u32) -> Result<NodeClaim, StateError> {
     let pid_path = directory.join(PID_FILE_NAME);
     let lock_path = directory.join(PID_LOCK_FILE_NAME);
+    let identity_path = directory.join(PID_IDENTITY_FILE_NAME);
     if !valid_claim_pid(pid) {
         return Err(StateError::InvalidOwner { path: pid_path });
     }
@@ -152,13 +155,68 @@ pub(super) fn claim(directory: &Path, pid: u32) -> Result<NodeClaim, StateError>
     match rewrite(&mut pid_file, &pid_path, pid) {
         Ok(()) => {
             drop(pid_file);
-            Ok(NodeClaim::hold(lock_file, pid_path))
+            write_windows_identity(&identity_path, pid)?;
+            Ok(NodeClaim::hold(lock_file, pid_path, identity_path))
         }
         Err(StateError::LiveOwner { path, pid }) if path == pid_path => {
             Err(StateError::AlreadyRunning { pid })
         }
         Err(error) => Err(error),
     }
+}
+
+#[cfg(windows)]
+fn write_windows_identity(identity_path: &Path, pid: u32) -> Result<(), StateError> {
+    let creation_time =
+        match win_custody::Process::open(pid, win_custody::ProcessAccess::QueryLimited)
+            .and_then(|process| process.creation_time())
+        {
+            Ok(created) => Some(created),
+            Err(_) => None,
+        };
+    let Some(created) = creation_time else {
+        if let Err(source) = std::fs::remove_file(identity_path)
+            && source.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(inspect(identity_path, source));
+        }
+        return Ok(());
+    };
+    let mut file = open_no_follow(
+        identity_path,
+        OpenOptions::new().write(true).create(true).truncate(true),
+    )
+    .map_err(|source| inspect(identity_path, source))?;
+    writeln!(file, "{pid} {created}").map_err(|source| inspect(identity_path, source))?;
+    file.sync_all()
+        .map_err(|source| inspect(identity_path, source))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn read_node_identity(directory: &Path) -> std::io::Result<Option<(u32, u64)>> {
+    let identity_path = directory.join(PID_IDENTITY_FILE_NAME);
+    let mut file = match open_no_follow(&identity_path, OpenOptions::new().read(true)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut text = String::new();
+    Read::by_ref(&mut file)
+        .take(129)
+        .read_to_string(&mut text)?;
+    let mut parts = text.split_whitespace();
+    let (Some(pid_str), Some(created_str), None) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Ok(None);
+    };
+    let (Ok(pid), Ok(created)) = (pid_str.parse::<u32>(), created_str.parse::<u64>()) else {
+        return Ok(None);
+    };
+    if pid == 0 {
+        return Ok(None);
+    }
+    Ok(Some((pid, created)))
 }
 
 pub(super) fn is_node_lock_held(directory: &Path) -> std::io::Result<bool> {

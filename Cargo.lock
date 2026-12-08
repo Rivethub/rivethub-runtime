@@ -1086,6 +1086,7 @@ dependencies = [
  "sysinfo",
  "thiserror 2.0.21",
  "url",
+ "win-custody",
  "wire",
 ]
 

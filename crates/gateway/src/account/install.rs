@@ -83,27 +83,25 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), AccountErro
     staged.push(format!(".{}.tmp", Uuid::new_v4().simple()));
     let staged = PathBuf::from(staged);
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
+    options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
-    let file = options.open(&staged)?;
+    let mut file = options.open(&staged)?;
     #[cfg(windows)]
-    let mut file = {
+    if let Err(error) = config::fs::set_private_file(&staged).and_then(|()| {
+        if config::fs::is_shared_file_handle(&file)? {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "staged private account file retained shared Windows ACL",
+            ))
+        } else {
+            Ok(())
+        }
+    }) {
         drop(file);
-        if let Err(error) = config::fs::set_private_file(&staged) {
-            drop(std::fs::remove_file(&staged));
-            return Err(error.into());
-        }
-        match std::fs::OpenOptions::new().write(true).open(&staged) {
-            Ok(file) => file,
-            Err(error) => {
-                drop(std::fs::remove_file(&staged));
-                return Err(error.into());
-            }
-        }
-    };
-    #[cfg(not(windows))]
-    let mut file = file;
+        drop(std::fs::remove_file(&staged));
+        return Err(error.into());
+    }
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     if let Err(error) = written {

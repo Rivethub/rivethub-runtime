@@ -107,79 +107,50 @@ async fn signal_stop(_env: &Environment, pid: u32) -> Result<StopOutcome, Error>
 const WINDOWS_GRACEFUL_STOP: std::time::Duration = std::time::Duration::from_secs(12);
 #[cfg(windows)]
 const WINDOWS_FORCE_STOP: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(windows)]
+const ERROR_INVALID_PARAMETER: i32 = 87;
 
 #[cfg(windows)]
-#[derive(Clone)]
-struct WindowsProcessIdentity {
+fn open_verified_windows_node(
+    state_dir: &Path,
     pid: u32,
-    start_time: u64,
-    user_id: String,
-}
-
-#[cfg(windows)]
-fn verify_windows_target(pid: u32) -> Result<Option<WindowsProcessIdentity>, Error> {
-    let target = sysinfo::Pid::from_u32(pid);
-    let current = sysinfo::Pid::from_u32(std::process::id());
-    let mut system = sysinfo::System::new()
-        .map_err(|error| Error::Signal(std::io::Error::other(error.to_string())))?;
-    system.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::Some(&[current, target]),
-        false,
-        sysinfo::ProcessRefreshKind::nothing().with_user(sysinfo::UpdateKind::Always),
-    );
-    let Some(me) = system
-        .process(current)
-        .and_then(sysinfo::Process::user_id)
-        .map(ToString::to_string)
-    else {
-        return Err(Error::Signal(std::io::Error::other(
-            "cannot determine current Windows user SID",
-        )));
-    };
-    let Some(process) = system.process(target) else {
-        return Ok(None);
-    };
-    let Some(target_user) = process.user_id().map(ToString::to_string) else {
-        return Ok(None);
-    };
-    if target_user != me {
+) -> Result<Option<win_custody::Process>, Error> {
+    if !config::is_node_lock_held(state_dir).map_err(Error::Signal)? {
         return Ok(None);
     }
-    Ok(Some(WindowsProcessIdentity {
-        pid,
-        start_time: process.start_time(),
-        user_id: me,
-    }))
-}
-
-#[cfg(windows)]
-fn windows_identity_alive(identity: &WindowsProcessIdentity) -> Result<bool, Error> {
-    let target = sysinfo::Pid::from_u32(identity.pid);
-    let mut system = sysinfo::System::new()
-        .map_err(|error| Error::Signal(std::io::Error::other(error.to_string())))?;
-    system.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::Some(&[target]),
-        false,
-        sysinfo::ProcessRefreshKind::nothing().with_user(sysinfo::UpdateKind::Always),
-    );
-    Ok(system.process(target).is_some_and(|process| {
-        process.start_time() == identity.start_time
-            && process.user_id().map(ToString::to_string).as_deref()
-                == Some(identity.user_id.as_str())
-    }))
+    let Some((identity_pid, expected_created)) =
+        config::read_node_identity(state_dir).map_err(Error::Signal)?
+    else {
+        return Ok(None);
+    };
+    if identity_pid != pid {
+        return Ok(None);
+    }
+    let process = match win_custody::Process::open(pid, win_custody::ProcessAccess::Terminate) {
+        Ok(process) => process,
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER) => return Ok(None),
+        Err(error) => return Err(Error::Signal(error)),
+    };
+    if process.pid().map_err(Error::Signal)? != pid
+        || process.creation_time().map_err(Error::Signal)? != expected_created
+    {
+        return Ok(None);
+    }
+    if process.exit_code().map_err(Error::Signal)?.is_some() {
+        return Ok(None);
+    }
+    if !config::is_node_lock_held(state_dir).map_err(Error::Signal)? {
+        return Ok(None);
+    }
+    Ok(Some(process))
 }
 
 #[cfg(windows)]
 async fn signal_stop(env: &Environment, pid: u32) -> Result<StopOutcome, Error> {
     let state_dir = Paths::new(env)?.state_dir();
-    let lock_dir = state_dir.clone();
-    let lock_held = tokio::task::spawn_blocking(move || config::is_node_lock_held(&lock_dir))
-        .await?
-        .map_err(Error::Signal)?;
-    if !lock_held {
-        return Ok(StopOutcome::NotRunning);
-    }
-    let Some(identity) = tokio::task::spawn_blocking(move || verify_windows_target(pid)).await??
+    let open_dir = state_dir.clone();
+    let Some(process) =
+        tokio::task::spawn_blocking(move || open_verified_windows_node(&open_dir, pid)).await??
     else {
         return Ok(StopOutcome::NotRunning);
     };
@@ -193,80 +164,40 @@ async fn signal_stop(env: &Environment, pid: u32) -> Result<StopOutcome, Error> 
         Ok(())
     })
     .await??;
-    let deadline = tokio::time::Instant::now() + WINDOWS_GRACEFUL_STOP;
-    loop {
-        let check_id = identity.clone();
-        let check_dir = state_dir.clone();
-        let still_running = tokio::task::spawn_blocking(move || -> Result<bool, Error> {
-            if !config::is_node_lock_held(&check_dir).map_err(Error::Signal)? {
-                return Ok(false);
-            }
-            windows_identity_alive(&check_id)
-        })
-        .await??;
-        if !still_running {
-            break;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            let kill_id = identity.clone();
-            let kill_dir = state_dir.clone();
-            tokio::task::spawn_blocking(move || terminate_windows(&kill_id, &kill_dir)).await??;
-            let kill_deadline = tokio::time::Instant::now() + WINDOWS_FORCE_STOP;
-            loop {
-                let wait_id = identity.clone();
-                let alive =
-                    tokio::task::spawn_blocking(move || windows_identity_alive(&wait_id)).await??;
-                if !alive {
-                    break;
+    let wait_result = tokio::task::spawn_blocking(move || -> Result<(), Error> {
+        match process
+            .wait(Some(WINDOWS_GRACEFUL_STOP))
+            .map_err(Error::Signal)?
+        {
+            win_custody::WaitOutcome::Signaled | win_custody::WaitOutcome::Abandoned => Ok(()),
+            win_custody::WaitOutcome::TimedOut => {
+                if let Err(error) = process.terminate(1) {
+                    if process.exit_code().map_err(Error::Signal)?.is_some() {
+                        return Ok(());
+                    }
+                    return Err(Error::Signal(error));
                 }
-                if tokio::time::Instant::now() >= kill_deadline {
-                    let cleanup = marker;
-                    drop(tokio::task::spawn_blocking(move || std::fs::remove_file(cleanup)).await);
-                    return Err(Error::Signal(std::io::Error::other(format!(
-                        "PID {pid} did not exit after termination"
-                    ))));
+                match process
+                    .wait(Some(WINDOWS_FORCE_STOP))
+                    .map_err(Error::Signal)?
+                {
+                    win_custody::WaitOutcome::Signaled | win_custody::WaitOutcome::Abandoned => {
+                        Ok(())
+                    }
+                    win_custody::WaitOutcome::TimedOut => Err(Error::Signal(
+                        std::io::Error::other(format!("PID {pid} did not exit after termination")),
+                    )),
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
-            break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    })
+    .await?;
     let cleanup = marker;
     drop(tokio::task::spawn_blocking(move || std::fs::remove_file(cleanup)).await);
+    wait_result?;
     Ok(StopOutcome::Stopped {
         message: format!("Stopped PID {pid}\n"),
     })
-}
-
-#[cfg(windows)]
-fn terminate_windows(identity: &WindowsProcessIdentity, state_dir: &Path) -> Result<(), Error> {
-    if !config::is_node_lock_held(state_dir).map_err(Error::Signal)? {
-        return Ok(());
-    }
-    let target = sysinfo::Pid::from_u32(identity.pid);
-    let mut system = sysinfo::System::new()
-        .map_err(|error| Error::Signal(std::io::Error::other(error.to_string())))?;
-    system.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::Some(&[target]),
-        false,
-        sysinfo::ProcessRefreshKind::nothing().with_user(sysinfo::UpdateKind::Always),
-    );
-    let Some(process) = system.process(target) else {
-        return Ok(());
-    };
-    if process.start_time() != identity.start_time
-        || process.user_id().map(ToString::to_string).as_deref() != Some(identity.user_id.as_str())
-    {
-        return Ok(());
-    }
-    if !process.kill() && windows_identity_alive(identity)? {
-        return Err(Error::Signal(std::io::Error::other(format!(
-            "failed to terminate PID {}",
-            identity.pid
-        ))));
-    }
-    Ok(())
 }
 
 #[cfg(not(any(unix, windows)))]

@@ -27,6 +27,7 @@ nix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 sysinfo.workspace = true
+win-custody.workspace = true
 
 [dev-dependencies]
 libtest-mimic.workspace = true

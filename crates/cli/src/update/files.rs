@@ -128,6 +128,7 @@ impl Installation {
             }
             return Err(install_err);
         }
+        sweep_displaced_windows_files(&self.directory);
         Ok(())
     }
 }
@@ -136,6 +137,36 @@ fn previous_path(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(".previous");
     PathBuf::from(os)
+}
+
+#[cfg(windows)]
+const DISPLACED_MARKER: &str = ".displaced.";
+
+#[cfg(windows)]
+fn displaced_path(target: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static DISPLACED_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = DISPLACED_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut os = target.as_os_str().to_os_string();
+    os.push(format!("{DISPLACED_MARKER}{}.{seq}", std::process::id()));
+    PathBuf::from(os)
+}
+
+#[cfg(windows)]
+fn sweep_displaced_windows_files(directory: &Path) {
+    if let Ok(entries) = std::fs::read_dir(directory) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let matches = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains(DISPLACED_MARKER));
+            if matches {
+                drop(std::fs::remove_file(path));
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -156,17 +187,18 @@ fn replace_windows_file(
     match std::fs::rename(staged, target) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            let Some(backup_path) = backup_path else {
-                return Err(error.into());
-            };
-            remove_if_present(backup_path)?;
-            std::fs::rename(target, backup_path)?;
+            let displaced = displaced_path(target);
+            std::fs::rename(target, &displaced)?;
             if let Err(install_err) = std::fs::rename(staged, target) {
-                if let Err(rollback_err) = std::fs::rename(backup_path, target) {
+                if let Err(rollback_err) = std::fs::rename(&displaced, target) {
+                    let mut backups = vec![displaced.display().to_string()];
+                    if let Some(backup_path) = backup_path {
+                        backups.push(backup_path.display().to_string());
+                    }
                     return Err(UpdateError::Rollback {
                         install: install_err,
                         rollback: format!("restore {}: {rollback_err}", target.display()),
-                        backups: backup_path.display().to_string(),
+                        backups: backups.join(", "),
                     });
                 }
                 return Err(install_err.into());
