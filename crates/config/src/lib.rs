@@ -38,8 +38,8 @@ pub use model::{
 pub use node_name::resolve as resolve_node_name;
 pub use os::{host_name, process_alive};
 pub use paths::{
-    ConfigLocation, NodeClaim, Paths, StateError, adopt_legacy_state, claim_node, normalize,
-    shared_dir,
+    ConfigLocation, NodeClaim, Paths, StateError, adopt_legacy_state, claim_node,
+    is_node_lock_held, normalize, shared_dir,
 };
 pub use provider::{ProviderType, RemovedProviderType};
 pub use report::{Finding, Severity, ValidationResult};

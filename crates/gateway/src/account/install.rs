@@ -86,12 +86,39 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), AccountErro
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
-    let mut file = options.open(&staged)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    let file = options.open(&staged)?;
+    #[cfg(windows)]
+    let mut file = {
+        drop(file);
+        if let Err(error) = config::fs::set_private_file(&staged) {
+            drop(std::fs::remove_file(&staged));
+            return Err(error.into());
+        }
+        match std::fs::OpenOptions::new().write(true).open(&staged) {
+            Ok(file) => file,
+            Err(error) => {
+                drop(std::fs::remove_file(&staged));
+                return Err(error.into());
+            }
+        }
+    };
+    #[cfg(not(windows))]
+    let mut file = file;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    config::fs::set_private_file(&staged)?;
-    std::fs::rename(&staged, path)?;
+    if let Err(error) = written {
+        drop(std::fs::remove_file(&staged));
+        return Err(error.into());
+    }
+    #[cfg(not(windows))]
+    if let Err(error) = config::fs::set_private_file(&staged) {
+        drop(std::fs::remove_file(&staged));
+        return Err(error.into());
+    }
+    if let Err(error) = std::fs::rename(&staged, path) {
+        drop(std::fs::remove_file(&staged));
+        return Err(error.into());
+    }
     Ok(())
 }
 

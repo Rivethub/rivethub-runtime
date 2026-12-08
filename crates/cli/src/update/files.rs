@@ -4,7 +4,6 @@ use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
 
-#[cfg(unix)]
 use tempfile::NamedTempFile;
 use tempfile::TempDir;
 
@@ -55,7 +54,11 @@ impl Installation {
         for name in [RH_BIN, MIGRATE_BIN] {
             let path = self.staging.path().join(name);
             regular(self.staging.path(), &path)?;
-            File::open(path)?.sync_all()?;
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)?
+                .sync_all()?;
         }
         regular(&self.directory, &self.binary)?;
         #[cfg(unix)]
@@ -95,32 +98,35 @@ impl Installation {
     #[cfg(windows)]
     fn install_windows(&self, next: &Path, migration: &Path) -> Result<(), UpdateError> {
         let previous_binary = previous_path(&self.binary);
-        let previous_migration_path = previous_path(migration);
-        remove_if_present(&previous_binary)?;
-        remove_if_present(&previous_migration_path)?;
+        backup(&self.binary)?;
         let previous_migration = match migration.symlink_metadata() {
             Ok(_) => {
                 regular(&self.directory, migration)?;
-                std::fs::rename(migration, &previous_migration_path)?;
-                Some(previous_migration_path)
+                backup(migration)?;
+                Some(previous_path(migration))
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
-        if let Err(error) = std::fs::rename(self.staging.path().join(MIGRATE_BIN), migration) {
-            if let Some(previous) = previous_migration {
-                drop(std::fs::rename(previous, migration));
+        let staged_migration = self.staging.path().join(MIGRATE_BIN);
+        replace_windows_file(&staged_migration, migration, previous_migration.as_deref())?;
+        if let Err(install_err) =
+            replace_windows_file(next, &self.binary, Some(previous_binary.as_path()))
+        {
+            if let Err(mig_rollback_err) =
+                restore_windows_migration(migration, previous_migration.as_deref())
+            {
+                let mut backups = vec![previous_binary.display().to_string()];
+                if let Some(prev_mig) = &previous_migration {
+                    backups.push(prev_mig.display().to_string());
+                }
+                return Err(combine_rollback_error(
+                    install_err,
+                    format!("restore {}: {mig_rollback_err}", migration.display()),
+                    backups.join(", "),
+                ));
             }
-            return Err(error.into());
-        }
-        if let Err(error) = std::fs::rename(&self.binary, &previous_binary) {
-            restore_migration(migration, previous_migration.as_deref());
-            return Err(error.into());
-        }
-        if let Err(error) = std::fs::rename(next, &self.binary) {
-            drop(std::fs::rename(&previous_binary, &self.binary));
-            restore_migration(migration, previous_migration.as_deref());
-            return Err(error.into());
+            return Err(install_err);
         }
         Ok(())
     }
@@ -142,10 +148,70 @@ fn remove_if_present(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn restore_migration(migration: &Path, previous: Option<&Path>) {
-    drop(remove_if_present(migration));
-    if let Some(previous) = previous {
-        drop(std::fs::rename(previous, migration));
+fn replace_windows_file(
+    staged: &Path,
+    target: &Path,
+    backup_path: Option<&Path>,
+) -> Result<(), UpdateError> {
+    match std::fs::rename(staged, target) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            let Some(backup_path) = backup_path else {
+                return Err(error.into());
+            };
+            remove_if_present(backup_path)?;
+            std::fs::rename(target, backup_path)?;
+            if let Err(install_err) = std::fs::rename(staged, target) {
+                if let Err(rollback_err) = std::fs::rename(backup_path, target) {
+                    return Err(UpdateError::Rollback {
+                        install: install_err,
+                        rollback: format!("restore {}: {rollback_err}", target.display()),
+                        backups: backup_path.display().to_string(),
+                    });
+                }
+                return Err(install_err.into());
+            }
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(windows)]
+fn restore_windows_migration(migration: &Path, previous: Option<&Path>) -> std::io::Result<()> {
+    match previous {
+        Some(previous) => {
+            std::fs::copy(previous, migration)?;
+            Ok(())
+        }
+        None => remove_if_present(migration),
+    }
+}
+
+#[cfg(windows)]
+fn combine_rollback_error(
+    primary: UpdateError,
+    extra_rollback: String,
+    backups: String,
+) -> UpdateError {
+    match primary {
+        UpdateError::Rollback {
+            install, rollback, ..
+        } => UpdateError::Rollback {
+            install,
+            rollback: format!("{rollback}; {extra_rollback}"),
+            backups,
+        },
+        UpdateError::Io(install) => UpdateError::Rollback {
+            install,
+            rollback: extra_rollback,
+            backups,
+        },
+        other => UpdateError::Rollback {
+            install: std::io::Error::other(other.to_string()),
+            rollback: extra_rollback,
+            backups,
+        },
     }
 }
 
@@ -186,13 +252,13 @@ pub(super) fn regular(root: &Path, path: &Path) -> Result<(), UpdateError> {
     Ok(())
 }
 
-#[cfg(unix)]
 fn backup(path: &Path) -> Result<(), UpdateError> {
     let parent = path
         .parent()
         .ok_or_else(|| UpdateError::Path(path.to_owned()))?;
     let mut temporary = NamedTempFile::new_in(parent)?;
     std::io::copy(&mut File::open(path)?, &mut temporary)?;
+    #[cfg(unix)]
     temporary
         .as_file()
         .set_permissions(std::fs::metadata(path)?.permissions())?;
@@ -211,4 +277,51 @@ pub(super) fn write_executable(path: &Path, bytes: &[u8]) -> Result<(), UpdateEr
     output.set_permissions(std::fs::Permissions::from_mode(0o755))?;
     output.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Installation, MIGRATE_BIN, RH_BIN, previous_path, write_executable};
+
+    #[test]
+    fn install_flushes_staged_executables_and_creates_previous_backups()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let binary = dir.path().join(RH_BIN);
+        let migration = dir.path().join(MIGRATE_BIN);
+        std::fs::write(&binary, b"old-rh")?;
+        std::fs::write(&migration, b"old-migrate")?;
+
+        let installation = Installation::prepare(binary.clone())?;
+        write_executable(&installation.staging.path().join(RH_BIN), b"new-rh")?;
+        write_executable(
+            &installation.staging.path().join(MIGRATE_BIN),
+            b"new-migrate",
+        )?;
+        installation.install()?;
+
+        assert_eq!(std::fs::read(&binary)?, b"new-rh");
+        assert_eq!(std::fs::read(&migration)?, b"new-migrate");
+        assert_eq!(std::fs::read(previous_path(&binary))?, b"old-rh");
+        assert_eq!(std::fs::read(previous_path(&migration))?, b"old-migrate");
+        Ok(())
+    }
+
+    #[test]
+    fn install_rejects_missing_staged_file_without_touching_live_binaries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let binary = dir.path().join(RH_BIN);
+        let migration = dir.path().join(MIGRATE_BIN);
+        std::fs::write(&binary, b"old-rh")?;
+        std::fs::write(&migration, b"old-migrate")?;
+
+        let installation = Installation::prepare(binary.clone())?;
+        write_executable(&installation.staging.path().join(RH_BIN), b"new-rh")?;
+        assert!(installation.install().is_err());
+
+        assert_eq!(std::fs::read(&binary)?, b"old-rh");
+        assert_eq!(std::fs::read(&migration)?, b"old-migrate");
+        Ok(())
+    }
 }

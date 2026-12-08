@@ -94,7 +94,6 @@ pub(super) fn answer(command: &mut Command) -> Result<String, Unread> {
         return Err(Unread::Silent { stopped });
     };
     let output = output?;
-    let (_hold, wait) = mpsc::channel::<()>();
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -104,9 +103,7 @@ pub(super) fn answer(command: &mut Command) -> Result<String, Unread> {
             drop(child.wait());
             return Err(Unread::Silent { stopped });
         };
-        match wait.recv_timeout(remaining.min(POLL_INTERVAL)) {
-            Ok(()) | Err(_) => {}
-        }
+        std::thread::park_timeout(remaining.min(POLL_INTERVAL));
     };
     if !status.success() {
         return Err(Unread::Failed(status));

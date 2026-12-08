@@ -206,40 +206,26 @@ pub enum StateError {
 pub struct NodeClaim {
     file: std::fs::File,
     path: PathBuf,
-    #[cfg(windows)]
-    lock_path: PathBuf,
 }
 
 impl NodeClaim {
-    #[cfg(not(windows))]
     pub(super) fn hold(file: std::fs::File, path: PathBuf) -> Self {
         Self { file, path }
-    }
-
-    #[cfg(windows)]
-    pub(super) fn hold(file: std::fs::File, path: PathBuf, lock_path: PathBuf) -> Self {
-        Self {
-            file,
-            path,
-            lock_path,
-        }
     }
 
     pub fn release(self) -> Result<(), StateError> {
         let path = self.path;
         #[cfg(windows)]
-        let lock_path = self.lock_path;
-        drop(self.file);
-        let removed = std::fs::remove_file(&path);
-        #[cfg(windows)]
-        if let Err(source) = std::fs::remove_file(&lock_path)
-            && source.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(StateError::Inspect {
-                path: lock_path,
-                source,
-            });
-        }
+        let removed = {
+            let removed = std::fs::remove_file(&path);
+            drop(self.file);
+            removed
+        };
+        #[cfg(not(windows))]
+        let removed = {
+            drop(self.file);
+            std::fs::remove_file(&path)
+        };
         match removed {
             Ok(()) => Ok(()),
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -250,6 +236,10 @@ impl NodeClaim {
 
 pub fn claim_node(directory: &Path, pid: u32) -> Result<NodeClaim, StateError> {
     state_owner::claim(directory, pid)
+}
+
+pub fn is_node_lock_held(directory: &Path) -> std::io::Result<bool> {
+    state_owner::is_node_lock_held(directory)
 }
 
 fn absolute_without_parents(path: &Path) -> bool {

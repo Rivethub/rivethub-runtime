@@ -19,12 +19,10 @@ pub fn host_name() -> io::Result<String> {
 
 #[cfg(unix)]
 pub fn process_alive(pid: u32) -> bool {
-    if pid == 0 {
+    if pid == 0 || pid > i32::MAX.cast_unsigned() {
         return false;
     }
-    let Ok(raw) = i32::try_from(pid) else {
-        return false;
-    };
+    let raw = pid.cast_signed();
     matches!(
         nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw), None),
         Ok(()) | Err(nix::errno::Errno::EPERM)
@@ -37,6 +35,7 @@ pub fn process_alive(pid: u32) -> bool {
         return false;
     }
     let target = sysinfo::Pid::from_u32(pid);
+    #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
     let Ok(mut system) = sysinfo::System::new() else {
         return false;
     };

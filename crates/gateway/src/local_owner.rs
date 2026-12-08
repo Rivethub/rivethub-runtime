@@ -35,7 +35,8 @@ pub enum TokenError {
     #[error("the local owner token {path} is not a regular file; move it aside to make a new one")]
     NotRegular { path: PathBuf },
     #[error(
-        "the local owner token {path} is readable by other users (mode {mode:o}); run chmod 600 on it"
+        "the local owner token {path} is readable by other users ({})",
+        shared_detail(*mode)
     )]
     Shared { path: PathBuf, mode: u32 },
     #[error(
@@ -145,6 +146,13 @@ fn read_file(path: &Path) -> Result<Option<OwnerToken>, TokenError> {
             });
         }
     }
+    #[cfg(windows)]
+    if config::fs::is_shared_file(path).map_err(|error| io(path, error))? {
+        return Err(TokenError::Shared {
+            path: path.to_path_buf(),
+            mode: 0,
+        });
+    }
     let mut text = String::new();
     file.take(READ_CAP)
         .read_to_string(&mut text)
@@ -160,7 +168,24 @@ fn write_temp(path: &Path, token: &OwnerToken) -> Result<PathBuf, TokenError> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(OWNER_ONLY);
-    let mut file = options.open(&temp).map_err(|error| io(&temp, error))?;
+    let file = options.open(&temp).map_err(|error| io(&temp, error))?;
+    #[cfg(windows)]
+    let mut file = {
+        drop(file);
+        if let Err(error) = config::fs::set_private_file(&temp) {
+            drop(std::fs::remove_file(&temp));
+            return Err(io(&temp, error));
+        }
+        match OpenOptions::new().write(true).open(&temp) {
+            Ok(file) => file,
+            Err(error) => {
+                drop(std::fs::remove_file(&temp));
+                return Err(io(&temp, error));
+            }
+        }
+    };
+    #[cfg(not(windows))]
+    let mut file = file;
     let written = file
         .write_all(token.expose().as_bytes())
         .and_then(|()| file.sync_all());
@@ -174,15 +199,32 @@ fn write_temp(path: &Path, token: &OwnerToken) -> Result<PathBuf, TokenError> {
     }
 }
 
+fn shared_detail(mode: u32) -> String {
+    #[cfg(unix)]
+    {
+        format!("mode {mode:o}; run chmod 600 on it")
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = mode;
+        "shared Windows ACL; restrict it to the current user with icacls".to_owned()
+    }
+}
+
 fn create_parent(path: &Path) -> Result<(), TokenError> {
     let Some(parent) = path.parent() else {
         return Ok(());
     };
+    let existed = parent.exists();
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     builder.mode(0o700);
-    builder.create(parent).map_err(|error| io(parent, error))
+    builder.create(parent).map_err(|error| io(parent, error))?;
+    if !existed {
+        config::fs::set_private_dir(parent).map_err(|error| io(parent, error))?;
+    }
+    Ok(())
 }
 
 fn create_exclusive(path: &Path) -> Result<OwnerToken, TokenError> {

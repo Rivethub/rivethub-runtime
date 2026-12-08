@@ -106,9 +106,6 @@ pub(crate) fn install_with_state_dir(state_dir: Option<PathBuf>) -> Result<Insta
         }
     };
     let stop_marker = state_dir.map(|dir| cli::stop_marker_path(&dir, std::process::id()));
-    if let Some(marker) = &stop_marker {
-        drop(std::fs::remove_file(marker));
-    }
     let token = shutdown.clone();
     let marker = stop_marker.clone();
     let task = tokio::spawn(watch_windows(

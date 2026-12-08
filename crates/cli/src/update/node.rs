@@ -1,4 +1,4 @@
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows, test))]
 use std::ffi::{OsStr, OsString};
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::UpdateError;
 use crate::service::command::{capture, require_success};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows, test))]
 use crate::{Cli, Command};
 use crate::{Error, Report, process};
 
@@ -139,7 +139,36 @@ async fn local_flags(pid: u32) -> Result<Option<Vec<String>>, UpdateError> {
     Ok(local_arguments(&cmdline))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+async fn local_flags(pid: u32) -> Result<Option<Vec<String>>, UpdateError> {
+    tokio::task::spawn_blocking(move || {
+        let target = sysinfo::Pid::from_u32(pid);
+        let mut system = sysinfo::System::new().map_err(|error| {
+            failed(
+                format!("inspect PID {pid}"),
+                Error::Io(std::io::Error::other(error.to_string())),
+            )
+        })?;
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[target]),
+            false,
+            sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
+        );
+        let Some(process) = system.process(target) else {
+            return Err(failed(
+                format!("inspect PID {pid}"),
+                Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "process not found",
+                )),
+            ));
+        };
+        Ok(local_arguments_os(process.cmd()))
+    })
+    .await?
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 #[expect(clippy::unused_async)]
 async fn local_flags(_pid: u32) -> Result<Option<Vec<String>>, UpdateError> {
     Ok(Some(Vec::new()))
@@ -147,18 +176,24 @@ async fn local_flags(_pid: u32) -> Result<Option<Vec<String>>, UpdateError> {
 
 #[cfg(target_os = "linux")]
 fn local_arguments(cmdline: &[u8]) -> Option<Vec<String>> {
-    let mut from_local = cmdline
+    let args: Vec<OsString> = cmdline
         .split(|byte| *byte == 0)
+        .filter(|argument| !argument.is_empty())
+        .map(|argument| OsStr::from_bytes(argument).to_owned())
+        .collect();
+    local_arguments_os(&args)
+}
+
+#[cfg(any(target_os = "linux", windows, test))]
+fn local_arguments_os(cmdline: &[OsString]) -> Option<Vec<String>> {
+    let mut from_local = cmdline
+        .iter()
         .skip(1)
-        .skip_while(|argument| *argument != b"local")
+        .skip_while(|argument| argument.as_os_str() != OsStr::new("local"))
         .peekable();
     from_local.peek()?;
-    let argv = std::iter::once(OsString::from("rh")).chain(
-        from_local
-            .filter(|argument| !argument.is_empty())
-            .map(|argument| OsStr::from_bytes(argument).to_owned()),
-    );
-    #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
+    let argv = std::iter::once(OsString::from("rh"))
+        .chain(from_local.filter(|argument| !argument.is_empty()).cloned());
     let parsed = Cli::parse_args(argv).ok();
     match parsed {
         Some(Cli {
@@ -174,7 +209,7 @@ fn local_arguments(cmdline: &[u8]) -> Option<Vec<String>> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows, test))]
 fn bind_flags(port: Option<u16>, no_lan: bool, no_cloud: bool) -> Vec<String> {
     let mut flags = Vec::new();
     if let Some(port) = port {
@@ -213,5 +248,45 @@ fn failed(action: impl Into<String>, source: Error) -> UpdateError {
     UpdateError::Local {
         action: action.into(),
         source: Box::new(source),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::local_arguments_os;
+
+    #[test]
+    fn local_arguments_os_preserves_port_no_lan_and_no_cloud() {
+        let args: Vec<OsString> = [
+            "C:\\Program Files\\RivetHub\\rh.exe",
+            "local",
+            "--port",
+            "6123",
+            "--no-lan",
+            "--no-cloud",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(
+            local_arguments_os(&args),
+            Some(vec![
+                "--port".to_owned(),
+                "6123".to_owned(),
+                "--no-lan".to_owned(),
+                "--no-cloud".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn local_arguments_os_returns_none_for_non_local_commands() {
+        let args: Vec<OsString> = ["rh.exe", "start"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        assert_eq!(local_arguments_os(&args), None);
     }
 }

@@ -91,6 +91,37 @@ fn a_group_or_world_readable_token_file_is_refused() -> TestResult {
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+fn a_shared_windows_acl_token_file_is_refused_and_created_files_strip_inheritance() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let state = dir.path().join("shared-state");
+    std::fs::create_dir(&state)?;
+    let grant_dir = std::process::Command::new("icacls")
+        .arg(&state)
+        .args(["/grant", "*S-1-1-0:(OI)(CI)(R)", "/q"])
+        .output()?;
+    assert!(grant_dir.status.success());
+
+    let owner = LocalOwner::load_or_create(&state)?;
+    let path = token_path(&state);
+    assert!(!config::fs::is_shared_file(&path)?);
+    assert!(read_token(&state)?.is_some());
+
+    let grant_file = std::process::Command::new("icacls")
+        .arg(&path)
+        .args(["/grant", "*S-1-1-0:(R)", "/q"])
+        .output()?;
+    assert!(grant_file.status.success());
+    assert!(matches!(
+        LocalOwner::load_or_create(&state),
+        Err(TokenError::Shared { .. })
+    ));
+    assert!(matches!(read_token(&state), Err(TokenError::Shared { .. })));
+    drop(owner);
+    Ok(())
+}
+
 #[test]
 fn a_directory_in_place_of_the_file_is_refused() -> TestResult {
     let dir = tempfile::tempdir()?;

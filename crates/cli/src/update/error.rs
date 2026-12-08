@@ -86,6 +86,14 @@ pub enum UpdateError {
     Revision,
     #[error("update I/O failed: {0}")]
     Io(#[from] std::io::Error),
+    #[error(
+        "update replacement failed ({install}) and restoring previous binaries also failed ({rollback}); recover manually from {backups}"
+    )]
+    Rollback {
+        install: std::io::Error,
+        rollback: String,
+        backups: String,
+    },
     #[error("update task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
     #[error("update command failed: {0}")]

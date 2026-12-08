@@ -229,12 +229,14 @@ fn claim_round_trip(home: &Path) -> Result<(), Box<dyn std::error::Error>> {
         fs::read_to_string(&pid_path)?,
         format!("{}\n", std::process::id())
     );
+    assert!(config::is_node_lock_held(&directory)?);
     assert!(matches!(
         config::claim_node(&directory, std::process::id()),
         Err(config::StateError::AlreadyRunning { pid }) if pid == std::process::id()
     ));
     first.release()?;
     assert!(!pid_path.exists());
+    assert!(!config::is_node_lock_held(&directory)?);
     Ok(())
 }
 

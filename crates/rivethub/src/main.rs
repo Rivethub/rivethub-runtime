@@ -67,7 +67,20 @@ async fn dispatch(command: cli::Cli, env: &Environment) -> Exit {
             let env = overlay(env, config);
             rivethub::sidecar::start(&env, check).await
         }
-        cli::Dispatch::Local(prepared) => rivethub::local::start(env, *prepared).await,
+        cli::Dispatch::Local(prepared) => {
+            if shutdown.is_cancelled() {
+                drop(prepared.release());
+                #[cfg(windows)]
+                if let Ok(paths) = config::Paths::new(env) {
+                    drop(std::fs::remove_file(cli::stop_marker_path(
+                        &paths.state_dir(),
+                        std::process::id(),
+                    )));
+                }
+                return Exit::Ok;
+            }
+            rivethub::local::start(env, *prepared).await
+        }
         cli::Dispatch::Complete(report) => write(report),
     }
 }
@@ -144,7 +157,9 @@ async fn run_dispatch(
             operation.await
         }
     };
-    if let Some(marker) = stop_marker {
+    if matches!(dispatch, cli::Dispatch::Complete(_))
+        && let Some(marker) = stop_marker
+    {
         drop(std::fs::remove_file(marker));
     }
     Ok(dispatch)
