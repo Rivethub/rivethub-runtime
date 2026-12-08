@@ -18,6 +18,8 @@ pub struct Locator {
     antigravity_config: Option<PathBuf>,
     roots: StoreRoots,
     path_dirs: Vec<PathBuf>,
+    #[cfg(windows)]
+    pathext: Vec<String>,
     opencode_plugin: Option<PathBuf>,
     env_file: Result<PathBuf, String>,
 }
@@ -47,6 +49,8 @@ impl Locator {
             .get("PATH")
             .map(|paths| std::env::split_paths(paths).collect())
             .unwrap_or_default();
+        #[cfg(windows)]
+        let pathext = windows_pathext(env);
         Self {
             home,
             xdg_config,
@@ -57,6 +61,8 @@ impl Locator {
                 .map(|paths| paths.env_file())
                 .map_err(|error| error.to_string()),
             path_dirs,
+            #[cfg(windows)]
+            pathext,
             opencode_plugin: env
                 .text("RIVETHUB_OPENCODE_PLUGIN")
                 .map(str::trim)
@@ -138,9 +144,52 @@ impl Locator {
 
     #[must_use]
     pub fn which(&self, binary: &str) -> Option<PathBuf> {
-        self.path_dirs
-            .iter()
-            .map(|dir| dir.join(binary))
-            .find(|candidate| candidate.is_file())
+        #[cfg(windows)]
+        let has_extension = Path::new(binary).extension().is_some();
+        for dir in &self.path_dirs {
+            let candidate = dir.join(binary);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            #[cfg(windows)]
+            if !has_extension {
+                for extension in &self.pathext {
+                    let mut with_ext = candidate.as_os_str().to_os_string();
+                    with_ext.push(extension);
+                    let path = PathBuf::from(with_ext);
+                    if path.is_file() {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(windows)]
+fn windows_pathext(env: &Environment) -> Vec<String> {
+    let raw = env.text("PATHEXT").unwrap_or(".COM;.EXE;.BAT;.CMD");
+    let list: Vec<String> = raw
+        .split(';')
+        .map(str::trim)
+        .filter(|ext| !ext.is_empty())
+        .map(|ext| {
+            if ext.starts_with('.') {
+                ext.to_owned()
+            } else {
+                format!(".{ext}")
+            }
+        })
+        .collect();
+    if list.is_empty() {
+        vec![
+            ".COM".to_owned(),
+            ".EXE".to_owned(),
+            ".BAT".to_owned(),
+            ".CMD".to_owned(),
+        ]
+    } else {
+        list
     }
 }

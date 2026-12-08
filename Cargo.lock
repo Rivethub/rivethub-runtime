@@ -721,6 +721,7 @@ dependencies = [
  "tokio",
  "toml 1.2.0+spec-1.1.0",
  "tracing",
+ "url",
  "uuid",
  "wire",
  "zstd",
@@ -5851,6 +5852,7 @@ dependencies = [
 name = "wiki-files"
 version = "0.8.3"
 dependencies = [
+ "dunce",
  "jiff 1.0.1",
  "kernel",
  "parking_lot",

@@ -1,17 +1,17 @@
 use std::fmt;
+use std::io::Read as _;
 use std::path::Path;
 use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
+use std::time::Instant;
 
-use nix::sys::signal::Signal;
-use nix::sys::signal::kill;
-use nix::unistd::Pid;
 use thiserror::Error;
 
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Version {
@@ -59,10 +59,8 @@ impl fmt::Display for Version {
 pub(super) enum Unread {
     #[error("could not run it: {0}")]
     Run(#[from] std::io::Error),
-    #[error("its process id does not fit a pid: {0}")]
-    Pid(#[from] std::num::TryFromIntError),
     #[error("gave no answer within five seconds (stopping it: {stopped:?})")]
-    Silent { stopped: nix::Result<()> },
+    Silent { stopped: std::io::Result<()> },
     #[error("exited with {0}")]
     Failed(ExitStatus),
     #[error("answered {0:?}, which is not a version")]
@@ -74,23 +72,46 @@ pub(super) fn installed(binary: &Path) -> Result<Version, Unread> {
 }
 
 pub(super) fn answer(command: &mut Command) -> Result<String, Unread> {
-    let child = command
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let pid = Pid::from_raw(i32::try_from(child.id())?);
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("child stdout was not captured"))?;
     let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || drop(sender.send(child.wait_with_output())));
-    let output = receiver
-        .recv_timeout(ANSWER_WITHIN)
-        .map_err(|_| Unread::Silent {
-            stopped: kill(pid, Signal::SIGKILL),
-        })??;
-    if !output.status.success() {
-        return Err(Unread::Failed(output.status));
+    std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let result = stdout.read_to_end(&mut output).map(|_| output);
+        drop(sender.send(result));
+    });
+    let deadline = Instant::now() + ANSWER_WITHIN;
+    let Ok(output) = receiver.recv_timeout(ANSWER_WITHIN) else {
+        let stopped = child.kill();
+        drop(child.wait());
+        return Err(Unread::Silent { stopped });
+    };
+    let output = output?;
+    let (_hold, wait) = mpsc::channel::<()>();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            let stopped = child.kill();
+            drop(child.wait());
+            return Err(Unread::Silent { stopped });
+        };
+        match wait.recv_timeout(remaining.min(POLL_INTERVAL)) {
+            Ok(()) | Err(_) => {}
+        }
+    };
+    if !status.success() {
+        return Err(Unread::Failed(status));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
 pub(super) fn known(binary: &Path) -> Option<Version> {

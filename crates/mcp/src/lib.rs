@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod error;
 pub mod memory;
+#[cfg(unix)]
 mod nonblock;
 mod pages;
 pub mod plugins;

@@ -178,7 +178,7 @@ pub(super) fn connect(
         return Ok(Vec::new());
     }
     let rh_text = rh.to_string_lossy();
-    let quoted = shlex::try_quote(&rh_text).map_err(|error| config(rh, error.to_string()))?;
+    let quoted = super::shell_quote(&rh_text).map_err(|error| config(rh, error))?;
     let command = format!("{quoted} capture hook --harness {id}");
     let entry = serde_json::to_string_pretty(&AntigravityHookEntry {
         post_invocation: [AntigravityRun {

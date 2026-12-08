@@ -15,7 +15,9 @@ use thiserror::Error;
 const KEY_BYTES: usize = 32;
 const V2_DOMAIN: &[u8] = b"rivethub sanitize mac v2";
 const READ_CAP: u64 = 64;
+#[cfg(unix)]
 const OWNER_ONLY: u32 = 0o600;
+#[cfg(unix)]
 const SHARED_BITS: u32 = 0o077;
 pub const FILE_NAME: &str = "sanitize.key";
 pub const DIR_NAME: &str = "rivethub";
@@ -239,6 +241,16 @@ impl<'a> PrivateFile<'a> {
 
     pub fn read(&self) -> Result<Vec<u8>, KeyError> {
         let path = self.path;
+        #[cfg(not(unix))]
+        {
+            let link_meta = std::fs::symlink_metadata(path).map_err(|error| self.io(error))?;
+            if link_meta.file_type().is_symlink() {
+                return Err(KeyError::NotRegular {
+                    name: self.name,
+                    path: path.to_path_buf(),
+                });
+            }
+        }
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(unix)]

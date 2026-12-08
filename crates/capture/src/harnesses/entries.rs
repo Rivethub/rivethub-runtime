@@ -123,7 +123,11 @@ impl HookCommand {
 }
 
 fn words(text: &str) -> Vec<String> {
-    text.replace(['"', '\'', '\\'], "")
+    #[cfg(windows)]
+    let cleaned = text.replace(['"', '\''], "");
+    #[cfg(not(windows))]
+    let cleaned = text.replace(['"', '\'', '\\'], "");
+    cleaned
         .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
@@ -131,9 +135,19 @@ fn words(text: &str) -> Vec<String> {
 }
 
 fn is_named(word: &str, binary: &str) -> bool {
-    Path::new(word)
-        .file_name()
-        .is_some_and(|name| name == binary)
+    let Some(name) = Path::new(word).file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        let lower = name.to_ascii_lowercase();
+        let target = binary.to_ascii_lowercase();
+        lower == target || lower.strip_suffix(".exe") == Some(target.as_str())
+    }
+    #[cfg(not(windows))]
+    {
+        name == binary
+    }
 }
 
 fn is_rh(word: &str) -> bool {

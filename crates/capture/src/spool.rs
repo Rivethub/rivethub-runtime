@@ -1,7 +1,6 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use std::io::ErrorKind;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 use wire::time::TimestampFormat as _;
@@ -13,8 +12,6 @@ use wire::capture::{CaptureBatchRequest, CaptureResult};
 
 use crate::writer::PostError;
 
-const FILE_MODE: u32 = 0o600;
-const DIR_MODE: u32 = 0o700;
 const DEAD_DIR: &str = "dead";
 const ACK_DIR: &str = "acked";
 const SUFFIX: &str = ".json";
@@ -201,7 +198,7 @@ impl CaptureSpool {
         }
         let ack = self.dir.join(ACK_DIR);
         fs::create_dir_all(&ack).await?;
-        set_mode(&ack, DIR_MODE).await?;
+        config::fs::set_private_dir(&ack)?;
         match fs::rename(path, chunk.ack_path(&self.dir)).await {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
@@ -367,7 +364,7 @@ impl CaptureSpool {
             {
                 let ack = self.dir.join(ACK_DIR);
                 fs::create_dir_all(&ack).await?;
-                set_mode(&ack, DIR_MODE).await?;
+                config::fs::set_private_dir(&ack)?;
                 fs::write(chunk.rejection_path(&self.dir), b"").await?;
             }
             let target = self
@@ -430,7 +427,7 @@ impl CaptureSpool {
         })?;
         let dead = self.dead_dir();
         fs::create_dir_all(&dead).await?;
-        set_mode(&dead, DIR_MODE).await?;
+        config::fs::set_private_dir(&dead)?;
         let target = dead.join(name);
         match fs::rename(path, &target).await {
             Ok(()) => {}
@@ -456,12 +453,12 @@ async fn write_new(
     id: &str,
 ) -> Result<PathBuf, SpoolError> {
     fs::create_dir_all(dir).await?;
-    set_mode(dir, DIR_MODE).await?;
+    config::fs::set_private_dir(dir)?;
     let name = format!("{}-{id}{SUFFIX}", now.epoch_millis());
     let target = dir.join(&name);
     let temporary = dir.join(format!("{name}.tmp"));
     fs::write(&temporary, body).await?;
-    set_mode(&temporary, FILE_MODE).await?;
+    config::fs::set_private_file(&temporary)?;
     fs::rename(&temporary, &target).await?;
     Ok(target)
 }
@@ -541,10 +538,6 @@ fn decimal(text: &str) -> Option<u64> {
         let digit = u64::from(byte.checked_sub(b'0').filter(|digit| *digit <= 9)?);
         value.checked_mul(10)?.checked_add(digit)
     })
-}
-
-async fn set_mode(path: &Path, mode: u32) -> Result<(), std::io::Error> {
-    fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).await
 }
 
 fn suppress_end(body: String) -> Result<String, SpoolError> {

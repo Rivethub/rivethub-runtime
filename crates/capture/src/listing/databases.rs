@@ -12,6 +12,7 @@ use super::field::typed;
 use super::text::clip;
 use super::text::collapse;
 use super::text::non_empty;
+use super::text::segment_safe;
 use super::time::RawTime;
 use super::time::epoch_flex;
 use super::time::epoch_opencode;
@@ -107,7 +108,7 @@ pub(crate) fn opencode_describe(
     root: &Path,
     id: &str,
 ) -> Result<Option<StoreSession>, TranscriptReaderError> {
-    if id.is_empty() || id.contains('/') || id.contains("..") {
+    if !segment_safe(id) {
         return Ok(None);
     }
     Ok(opencode_rows(root, SessionQuery::One(id))?

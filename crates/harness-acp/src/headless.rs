@@ -91,13 +91,22 @@ fn resolve_executable(
     program: &std::path::Path,
     search: &[PathBuf],
 ) -> Result<Option<PathBuf>, std::io::Error> {
-    use std::os::unix::fs::PermissionsExt as _;
     let Some(path) = crate::launch::resolve_program(program, search)? else {
         return Ok(None);
     };
-    let permissions = std::fs::metadata(&path)?.permissions();
-    if permissions.mode() & 0o111 == 0 {
-        return Ok(None);
+    let metadata = std::fs::metadata(&path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Ok(None);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if !metadata.is_file() {
+            return Ok(None);
+        }
     }
     Ok(Some(path))
 }

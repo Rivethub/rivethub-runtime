@@ -12,7 +12,7 @@ use wire::time::TimestampFormat as _;
 #[tokio::test]
 async fn read_unlocked_history_since_and_recompile_round_trip() -> Result<(), EntryError> {
     let dir = tempfile::tempdir()?;
-    let root = std::fs::canonicalize(dir.path())?;
+    let root = dunce::canonicalize(dir.path())?;
     let slug = WikiSlug::try_from("bench".to_owned())?;
     let repo = WikiRepository::for_store(root.clone());
     let at = stamp("2026-10-10T12:00:00Z")?;
@@ -79,7 +79,7 @@ async fn recompile(repo: &WikiRepository, page: &mut WikiPage) -> Result<String,
 #[expect(clippy::significant_drop_tightening)]
 async fn a_caller_timestamp_does_not_hide_the_revision() -> Result<(), EntryError> {
     let dir = tempfile::tempdir()?;
-    let root = std::fs::canonicalize(dir.path())?;
+    let root = dunce::canonicalize(dir.path())?;
     let slug = WikiSlug::try_from("bench".to_owned())?;
     let repo = WikiRepository::for_store(root.clone());
     let january = stamp("2026-01-15T12:00:00Z")?;
@@ -123,7 +123,7 @@ async fn a_caller_timestamp_does_not_hide_the_revision() -> Result<(), EntryErro
 #[expect(clippy::significant_drop_tightening)]
 async fn a_repository_keeps_its_own_git_settings() -> Result<(), EntryError> {
     let dir = tempfile::tempdir()?;
-    let root = std::fs::canonicalize(dir.path())?;
+    let root = dunce::canonicalize(dir.path())?;
     let repo = WikiRepository::for_store(root.clone());
     let locked = repo.lock().await?;
     assert_eq!(locked.read("bench").await?, None);
@@ -145,7 +145,7 @@ async fn a_repository_keeps_its_own_git_settings() -> Result<(), EntryError> {
 #[expect(clippy::significant_drop_tightening)]
 async fn an_inner_fault_guard_does_not_clear_the_outer_one() -> Result<(), EntryError> {
     let dir = tempfile::tempdir()?;
-    let root = std::fs::canonicalize(dir.path())?;
+    let root = dunce::canonicalize(dir.path())?;
     let outer = wiki_files::wiki_writer::fail_git(&root, "rev-parse");
     {
         let _inner = wiki_files::wiki_writer::fail_git(&root, "status");

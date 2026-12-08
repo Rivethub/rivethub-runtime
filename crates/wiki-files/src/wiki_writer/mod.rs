@@ -54,7 +54,7 @@ impl WikiRepository {
     }
 
     pub async fn read_unlocked(&self, slug: &WikiSlug) -> Result<Option<WikiPage>, WikiWriteError> {
-        let root = tokio::fs::canonicalize(&self.root).await?;
+        let root = canonical_path(&self.root).await?;
         read_page(&root, slug, self.sql_references).await
     }
 
@@ -63,7 +63,7 @@ impl WikiRepository {
         slug: &WikiSlug,
         since: Timestamp,
     ) -> Result<Vec<kernel::wiki::page::WikiHistoryEntry>, WikiWriteError> {
-        let root = tokio::fs::canonicalize(&self.root).await?;
+        let root = canonical_path(&self.root).await?;
         history::since(&root, slug, since).await
     }
 
@@ -203,6 +203,13 @@ impl LockedRepository {
     }
 }
 
+async fn canonical_path(path: &Path) -> std::io::Result<PathBuf> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || dunce::canonicalize(path))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
 async fn prepare_root(root: &Path) -> Result<PathBuf, WikiWriteError> {
     if !root.is_absolute() || root.components().any(|part| part == Component::ParentDir) {
         return Err(WikiWriteError::Containment(root.to_path_buf()));
@@ -210,10 +217,13 @@ async fn prepare_root(root: &Path) -> Result<PathBuf, WikiWriteError> {
     let mut ancestor = PathBuf::new();
     for component in root.components() {
         ancestor.push(component);
+        if matches!(component, Component::Prefix(_)) {
+            continue;
+        }
         reject_symlink(&ancestor).await?;
     }
     tokio::fs::create_dir_all(root).await?;
-    Ok(tokio::fs::canonicalize(root).await?)
+    Ok(canonical_path(root).await?)
 }
 
 pub(super) async fn reject_symlink(path: &Path) -> Result<(), WikiWriteError> {
@@ -231,7 +241,7 @@ async fn ensure_repo(root: &Path) -> Result<(), WikiWriteError> {
     let topics = root.join("topics");
     reject_symlink(&topics).await?;
     tokio::fs::create_dir_all(&topics).await?;
-    let topics = tokio::fs::canonicalize(topics).await?;
+    let topics = canonical_path(&topics).await?;
     if !topics.starts_with(root) {
         return Err(WikiWriteError::Containment(topics));
     }
@@ -246,7 +256,7 @@ async fn ensure_repo(root: &Path) -> Result<(), WikiWriteError> {
     }
     reject_symlink(&git_path.join("config")).await?;
     let top = git(root, &["rev-parse", "--show-toplevel"]).await?;
-    let top = tokio::fs::canonicalize(top.trim()).await?;
+    let top = canonical_path(Path::new(top.trim())).await?;
     if top != root {
         return Err(WikiWriteError::Containment(top));
     }
@@ -408,7 +418,7 @@ async fn read_page(
 ) -> Result<Option<WikiPage>, WikiWriteError> {
     let destination = root.join(topic_path(slug));
     reject_symlink(&destination).await?;
-    match tokio::fs::canonicalize(&destination).await {
+    match canonical_path(&destination).await {
         Ok(canonical) => {
             if !canonical.starts_with(root) {
                 return Err(WikiWriteError::Containment(canonical));
@@ -546,7 +556,7 @@ fn git_fault(root: &Path, args: &[&str]) -> Option<WikiWriteError> {
 
 #[cfg(feature = "git-fault")]
 fn same_root(fault: &Path, root: &Path) -> bool {
-    fault == root || std::fs::canonicalize(fault).is_ok_and(|canonical| canonical == root)
+    fault == root || dunce::canonicalize(fault).is_ok_and(|canonical| canonical == root)
 }
 
 async fn run_git(root: &Path, args: &[&str]) -> Result<String, WikiWriteError> {

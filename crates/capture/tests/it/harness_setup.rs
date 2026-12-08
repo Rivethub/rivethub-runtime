@@ -519,6 +519,7 @@ fn hermes_recall_is_detected_from_its_yaml() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symlinked_config_keeps_its_link() -> TestResult {
     let machine = machine()?;
@@ -767,6 +768,7 @@ fn dsh_recall_only_does_not_write_the_plug_in() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
 fn isolated_dsh_install(machine: &Machine) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let store = machine.path("install/node_modules/.store/dsh@1/node_modules/@deepseek-ai");
     fs::create_dir_all(store.join("dsh/lib"))?;
@@ -782,6 +784,7 @@ fn isolated_dsh_install(machine: &Machine) -> Result<PathBuf, Box<dyn std::error
     Ok(fs::canonicalize(store.join("dsh-mcp-client/lib/index.js"))?)
 }
 
+#[cfg(unix)]
 #[test]
 fn dsh_recall_finds_the_client_of_an_isolated_install() -> TestResult {
     let machine = machine()?;
@@ -798,6 +801,7 @@ fn dsh_recall_finds_the_client_of_an_isolated_install() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn dsh_recall_follows_a_launcher_that_hands_off_to_mise() -> TestResult {
     use std::os::unix::fs::PermissionsExt as _;
@@ -823,6 +827,7 @@ fn dsh_recall_follows_a_launcher_that_hands_off_to_mise() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn dsh_recall_does_not_ask_mise_about_a_launcher_that_is_not_its_own() -> TestResult {
     use std::os::unix::fs::PermissionsExt as _;

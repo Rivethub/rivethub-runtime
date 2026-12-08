@@ -124,6 +124,7 @@ fn delete_mode(dir: &std::path::Path) -> TestResult<std::path::PathBuf> {
     Ok(path)
 }
 
+#[cfg(unix)]
 #[test]
 fn backup_symlinks_never_overwrite_their_targets() -> TestResult<()> {
     for target_exists in [false, true] {
@@ -149,6 +150,7 @@ fn backup_symlinks_never_overwrite_their_targets() -> TestResult<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn inspection_errors_do_not_become_an_empty_schema() -> TestResult<()> {
     let dir = tempdir()?;

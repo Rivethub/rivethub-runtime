@@ -143,7 +143,10 @@ async fn a_failing_token_command_is_a_credentials_failure() {
         retry_after: None,
     })
     .await;
+    #[cfg(unix)]
     let command = vec!["/bin/sh".to_owned(), "-c".to_owned(), "exit 3".to_owned()];
+    #[cfg(windows)]
+    let command = vec!["cmd".to_owned(), "/C".to_owned(), "exit /b 3".to_owned()];
     let built = provider(&stub, Some(command));
     for error in [
         built.embed(vec!["q".to_owned()]).await.expect_err("embed"),

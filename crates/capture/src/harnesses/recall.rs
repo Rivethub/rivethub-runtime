@@ -460,7 +460,7 @@ pub(super) fn plan_disconnect(
     }])
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

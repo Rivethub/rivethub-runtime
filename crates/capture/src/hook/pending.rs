@@ -1,6 +1,5 @@
 use jiff::Timestamp;
 use std::io::{self, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -11,7 +10,6 @@ use super::sequence;
 use crate::store_path::single_component;
 
 const DIR: &str = "claude-pending";
-const DIR_MODE: u32 = 0o700;
 const CLAIMED: &str = ".claimed-";
 
 #[serde_with::serde_as]
@@ -72,7 +70,7 @@ impl PendingPrompts {
 
     async fn lock(&self, native: &str) -> std::io::Result<Locked> {
         tokio::fs::create_dir_all(&self.dir).await?;
-        tokio::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(DIR_MODE)).await?;
+        config::fs::set_private_dir(&self.dir)?;
         let path = self.dir.join(format!("{native}.lock"));
         tokio::task::spawn_blocking(move || {
             let file = std::fs::OpenOptions::new()

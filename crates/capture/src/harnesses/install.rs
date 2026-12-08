@@ -29,6 +29,7 @@ use super::version::Version;
 const OPENCODE_MARKER: &str = "capture hook --harness opencode";
 const OPENCODE_PLUGIN: &str = "rivethub-capture.ts";
 const OPENCODE_PLACEHOLDER: &str = "'__COMMAND__'";
+const OPENCODE_RH_PLACEHOLDER: &str = "'__RH_PATH__'";
 const OPENCODE_TOO_OLD: &str = "the OpenCode on this machine is older than 1.3.4, which cannot load rh's capture plug-in; update OpenCode and connect again";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,8 +305,7 @@ fn render_group(
     let (command, args): (&str, Vec<&str>) = match style {
         CommandStyle::Argv => (rh, vec!["capture", "hook", "--harness", id]),
         CommandStyle::Line => {
-            let quoted =
-                shlex::try_quote(rh).map_err(|error| config(Path::new(rh), error.to_string()))?;
+            let quoted = super::shell_quote(rh).map_err(|error| config(Path::new(rh), error))?;
             line = if id == "claude-code" {
                 format!("{quoted} capture hook")
             } else {
@@ -393,7 +393,7 @@ fn opencode_template(locator: &Locator) -> Result<String, SetupError> {
         return Ok(opencode_plugin::TEMPLATE.to_owned());
     };
     let template = fs::read_to_string(source).map_err(|error| io_error(source, error))?;
-    if template.contains(OPENCODE_PLACEHOLDER) {
+    if template.contains(OPENCODE_RH_PLACEHOLDER) || template.contains(OPENCODE_PLACEHOLDER) {
         Ok(template)
     } else {
         Err(config(
@@ -405,9 +405,12 @@ fn opencode_template(locator: &Locator) -> Result<String, SetupError> {
 
 fn opencode_text(locator: &Locator, rh: &Path) -> Result<String, SetupError> {
     let template = opencode_template(locator)?;
-    let quoted = shlex::try_quote(&rh.to_string_lossy())
-        .map_err(|error| config(rh, error.to_string()))?
-        .into_owned();
+    if template.contains(OPENCODE_RH_PLACEHOLDER) {
+        let literal = serde_json::to_string(&rh.to_string_lossy())
+            .map_err(|error| config(rh, error.to_string()))?;
+        return Ok(template.replace(OPENCODE_RH_PLACEHOLDER, &literal));
+    }
+    let quoted = super::shell_quote(&rh.to_string_lossy()).map_err(|error| config(rh, error))?;
     let command = format!("printf \"%s\" \"$1\" | exec {quoted} {OPENCODE_MARKER}");
     let literal = serde_json::to_string(&command).map_err(|error| config(rh, error.to_string()))?;
     Ok(template.replace(OPENCODE_PLACEHOLDER, &literal))

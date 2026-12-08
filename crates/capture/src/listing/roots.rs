@@ -30,6 +30,7 @@ fn cowork_roots(env: &Environment) -> Vec<PathBuf> {
     let candidates = [
         home_dir(env, "Library/Application Support/Claude"),
         home_dir(env, ".config/Claude"),
+        setting(env, "APPDATA").map(|dir| PathBuf::from(dir).join("Claude")),
         setting(env, "CLAUDE_CONFIG_DIR").map(PathBuf::from),
     ];
     for root in candidates.into_iter().flatten() {
@@ -38,6 +39,16 @@ fn cowork_roots(env: &Environment) -> Vec<PathBuf> {
         }
     }
     roots
+}
+
+fn opencode_root(env: &Environment) -> Option<PathBuf> {
+    if let Some(xdg) = setting(env, "XDG_DATA_HOME") {
+        return Some(PathBuf::from(xdg).join("opencode"));
+    }
+    if let Some(local) = setting(env, "LOCALAPPDATA") {
+        return Some(PathBuf::from(local).join("opencode"));
+    }
+    home_dir(env, ".local/share").map(|data| data.join("opencode"))
 }
 
 fn antigravity_roots(env: &Environment) -> Vec<PathBuf> {
@@ -67,8 +78,7 @@ pub fn store_roots(env: &Environment) -> StoreRoots {
         hermes: overridable(env, "HERMES_HOME", ".hermes"),
         kimi: overridable(env, "KIMI_CODE_HOME", ".kimi-code"),
         codex: overridable(env, "CODEX_HOME", ".codex"),
-        opencode: overridable(env, "XDG_DATA_HOME", ".local/share")
-            .map(|data| data.join("opencode")),
+        opencode: opencode_root(env),
         omp: overridable(env, "PI_CODING_AGENT_DIR", ".omp/agent"),
         cursor: home_dir(env, ".cursor"),
         cowork: cowork_roots(env),

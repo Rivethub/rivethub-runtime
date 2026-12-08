@@ -240,29 +240,32 @@ fn install_probe_rejects_missing_parents_and_directories() {
         Vec::new()
     );
 
-    let real = directory.path().join("real");
-    std::fs::write(&real, b"bin").expect("file");
-    let link = directory.path().join("linked");
-    std::os::unix::fs::symlink(&real, &link).expect("symlink");
-    assert_eq!(
-        offerings(&format!(
-            "tasks:\n  harnesses:\n    claude-code:\n      binary: {}\n",
-            quote_path(&link)
-        ))
-        .expect("offerings")
-        .len(),
-        1
-    );
-    let dangling = directory.path().join("dangling");
-    std::os::unix::fs::symlink(directory.path().join("absent"), &dangling).expect("dangling");
-    assert_eq!(
-        offerings(&format!(
-            "tasks:\n  harnesses:\n    claude-code:\n      binary: {}\n",
-            quote_path(&dangling)
-        ))
-        .expect("offerings"),
-        Vec::new()
-    );
+    #[cfg(unix)]
+    {
+        let real = directory.path().join("real");
+        std::fs::write(&real, b"bin").expect("file");
+        let link = directory.path().join("linked");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        assert_eq!(
+            offerings(&format!(
+                "tasks:\n  harnesses:\n    claude-code:\n      binary: {}\n",
+                quote_path(&link)
+            ))
+            .expect("offerings")
+            .len(),
+            1
+        );
+        let dangling = directory.path().join("dangling");
+        std::os::unix::fs::symlink(directory.path().join("absent"), &dangling).expect("dangling");
+        assert_eq!(
+            offerings(&format!(
+                "tasks:\n  harnesses:\n    claude-code:\n      binary: {}\n",
+                quote_path(&dangling)
+            ))
+            .expect("offerings"),
+            Vec::new()
+        );
+    }
 
     std::fs::create_dir(directory.path().join("subdir")).expect("directory");
     assert_eq!(

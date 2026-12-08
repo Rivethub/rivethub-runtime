@@ -1,7 +1,8 @@
 #[cfg_attr(dylint_lib = "rr_lints", expect(jsmodel))]
 pub(super) const TEMPLATE: &str = r"import { spawn } from 'node:child_process'
 
-const COMMAND: string = '__COMMAND__'
+const RH_PATH: string = '__RH_PATH__'
+const ARGS: string[] = 'capture hook --harness opencode'.split(' ')
 
 const FINISHED = new Set(['session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted'])
 
@@ -29,8 +30,10 @@ function capture(sessionID: unknown, event: string, directory?: string, eventID?
   if (typeof sessionID !== 'string' || sessionID.length === 0) return
   try {
     const payload = JSON.stringify({ session_id: sessionID, hook_event_name: event, cwd: directory, event_id: eventID })
-    const child = spawn('bash', ['-c', COMMAND, 'rh-capture', payload], { stdio: 'ignore', detached: true })
+    const child = spawn(RH_PATH, ARGS, { stdio: ['pipe', 'ignore', 'ignore'], detached: true, windowsHide: true })
     child.on('error', () => {})
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(payload)
     child.unref()
   } catch {}
 }

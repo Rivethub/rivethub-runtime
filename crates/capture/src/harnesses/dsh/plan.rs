@@ -181,15 +181,12 @@ fn decide(
 
 fn plugin_edit(path: &Path, rh: &Path) -> Result<FileEdit, SetupError> {
     let before = read_optional(path)?;
-    let quoted = shlex::try_quote(&rh.to_string_lossy())
-        .map_err(|error| config(rh, error.to_string()))?
-        .into_owned();
-    let command = format!("printf \"%s\" \"$1\" | exec {quoted} {MARKER}");
-    let literal = serde_json::to_string(&command).map_err(|error| config(rh, error.to_string()))?;
+    let literal = serde_json::to_string(&rh.to_string_lossy())
+        .map_err(|error| config(rh, error.to_string()))?;
     Ok(FileEdit {
         path: path.to_path_buf(),
         before,
-        after: Some(dsh_plugin::TEMPLATE.replace("'__COMMAND__'", &literal)),
+        after: Some(dsh_plugin::TEMPLATE.replace("'__RH_PATH__'", &literal)),
     })
 }
 

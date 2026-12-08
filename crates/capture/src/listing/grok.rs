@@ -7,6 +7,7 @@ use std::io;
 use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::path::PathBuf;
@@ -43,10 +44,41 @@ use crate::store_path::Root;
 
 const SPAWN_MARKER: &str = "subagent_spawned";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Cursor {
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
     device: u64,
     inode: u64,
+}
+
+#[cfg(unix)]
+impl FileIdentity {
+    fn of(metadata: &fs::Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    created: Option<i64>,
+}
+
+#[cfg(not(unix))]
+impl FileIdentity {
+    fn of(metadata: &fs::Metadata) -> Self {
+        Self {
+            created: metadata.created().ok().map(system_ms),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Cursor {
+    identity: FileIdentity,
     size: u64,
     mtime: i64,
     parsed_until: u64,
@@ -90,16 +122,12 @@ fn advance(previous: Option<Cursor>, path: &Path) -> io::Result<Cursor> {
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
     let mtime = system_ms(metadata.modified()?);
-    let (device, inode, size) = (metadata.dev(), metadata.ino(), metadata.len());
+    let identity = FileIdentity::of(&metadata);
+    let size = metadata.len();
     let mut cursor = match previous {
-        Some(cursor)
-            if cursor.device == device && cursor.inode == inode && size >= cursor.parsed_until =>
-        {
-            cursor
-        }
+        Some(cursor) if cursor.identity == identity && size >= cursor.parsed_until => cursor,
         Some(_) | None => Cursor {
-            device,
-            inode,
+            identity,
             size: 0,
             mtime: 0,
             parsed_until: 0,
@@ -350,7 +378,7 @@ pub(crate) fn describe_many(
     let wanted: BTreeSet<&str> = ids
         .iter()
         .map(String::as_str)
-        .filter(|id| !id.is_empty() && !id.contains('/') && !id.contains(".."))
+        .filter(|id| segment_safe(id))
         .collect();
     if wanted.is_empty() {
         return Ok(Vec::new());
