@@ -233,7 +233,8 @@ async fn sqlite_worker_roles_and_mcp_share_the_process() -> TestResult {
     #[cfg(not(unix))]
     let mcp_port = testkit::ports::claim()?;
     #[cfg(not(unix))]
-    let mcp_section = format!("    host: 127.0.0.1\n    port: {mcp_port}\n");
+    let mcp_section =
+        format!("    host: 127.0.0.1\n    port: {mcp_port}\n    auth_token: local-test-token\n");
     write_state(
         home.path(),
         &provider(
