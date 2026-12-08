@@ -148,9 +148,10 @@ impl Store {
     }
 
     fn stdin(&self, event: &str, extra: &str) -> String {
+        let path =
+            serde_json::to_string(&self.parent_transcript().to_string_lossy()).unwrap_or_default();
         format!(
-            r#"{{"session_id":"{PARENT}","transcript_path":"{}","cwd":"/work/demo","hook_event_name":"{event}"{extra}}}"#,
-            self.parent_transcript().display()
+            r#"{{"session_id":"{PARENT}","transcript_path":{path},"cwd":"/work/demo","hook_event_name":"{event}"{extra}}}"#
         )
     }
 }
@@ -242,8 +243,8 @@ async fn nearby_stops_target_each_named_child_and_a_nested_stop_targets_the_gran
         let payload = store.stdin(
             "SubagentStop",
             &format!(
-                r#","agent_id":"{id}","agent_transcript_path":"{}","event_id":"stop-{id}""#,
-                path.display()
+                r#","agent_id":"{id}","agent_transcript_path":{},"event_id":"stop-{id}""#,
+                serde_json::to_string(&path.to_string_lossy())?
             ),
         );
         assert_eq!(hook.run(&payload, now()?, "invented").await.stderr, "");
@@ -258,9 +259,9 @@ async fn nearby_stops_target_each_named_child_and_a_nested_stop_targets_the_gran
     let nested = "anested";
     let path = Store::agent(&store.session_dir().join("subagents"), nested, "{}")?;
     let payload = format!(
-        r#"{{"session_id":"{EXPLORER}","transcript_path":"{}","agent_id":"{nested}","agent_transcript_path":"{}","hook_event_name":"SubagentStop"}}"#,
-        explorer.display(),
-        path.display()
+        r#"{{"session_id":"{EXPLORER}","transcript_path":{},"agent_id":"{nested}","agent_transcript_path":{},"hook_event_name":"SubagentStop"}}"#,
+        serde_json::to_string(&explorer.to_string_lossy())?,
+        serde_json::to_string(&path.to_string_lossy())?
     );
     assert_eq!(hook.run(&payload, now()?, "invented").await.stderr, "");
     let batches = gateway.take();
@@ -284,8 +285,8 @@ async fn conflicting_or_missing_stop_identity_leaves_other_transcripts_alone() -
     let gateway = Gateway::default();
     let hook = store.hook(&gateway)?;
     let conflict = format!(
-        r#","agent_id":"{EXPLORER}","agent_transcript_path":"{}""#,
-        workflow.display()
+        r#","agent_id":"{EXPLORER}","agent_transcript_path":{}"#,
+        serde_json::to_string(&workflow.to_string_lossy())?
     );
     for extra in ["", &conflict, r#","agent_id":"missing""#] {
         let payload = store.stdin("SubagentStop", extra);

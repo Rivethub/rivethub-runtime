@@ -12,25 +12,27 @@ fn workspace(env: &Environment, value: &str) -> Result<Option<PathBuf>, config::
         .and_then(|runtime| runtime.workspace))
 }
 
+#[cfg(unix)]
+const TEST_HOME: &str = "/home/user";
+#[cfg(not(unix))]
+const TEST_HOME: &str = r"C:\Users\user";
+
 fn home() -> Environment {
-    Environment::from_vars([("HOME", "/home/user")])
+    Environment::from_vars([("HOME", TEST_HOME)])
 }
 
 #[test]
 fn a_tilde_workspace_resolves_against_home() -> Result<(), config::ConfigError> {
     assert_eq!(
         workspace(&home(), "~/.rivetos/workspace")?,
-        Some(PathBuf::from("/home/user/.rivetos/workspace"))
+        Some(PathBuf::from(TEST_HOME).join(".rivetos").join("workspace"))
     );
     Ok(())
 }
 
 #[test]
 fn a_bare_tilde_workspace_is_home() -> Result<(), config::ConfigError> {
-    assert_eq!(
-        workspace(&home(), "\"~\"")?,
-        Some(PathBuf::from("/home/user"))
-    );
+    assert_eq!(workspace(&home(), "\"~\"")?, Some(PathBuf::from(TEST_HOME)));
     Ok(())
 }
 

@@ -125,7 +125,7 @@ fn remove(path: &Path) -> Result<(), SetupError> {
 
 fn write_through(path: &Path, text: &str) -> Result<(), SetupError> {
     let target = if path.exists() {
-        fs::canonicalize(path).map_err(|error| io_error(path, error))?
+        config::fs::canonical_path(path).map_err(|error| io_error(path, error))?
     } else {
         path.to_path_buf()
     };

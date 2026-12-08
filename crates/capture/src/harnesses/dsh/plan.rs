@@ -299,7 +299,8 @@ fn walk_for_client(start: &Path) -> Option<PathBuf> {
         if sibling.is_file() {
             return Some(canonical_or_given(&sibling));
         }
-        if let Ok(package) = fs::canonicalize(dir.join("node_modules/@deepseek-ai/dsh")) {
+        if let Ok(package) = config::fs::canonical_path(&dir.join("node_modules/@deepseek-ai/dsh"))
+        {
             let beside = package
                 .with_file_name("dsh-mcp-client")
                 .join("lib/index.js");
@@ -315,7 +316,7 @@ fn walk_for_client(start: &Path) -> Option<PathBuf> {
 }
 
 fn canonical_or_given(path: &Path) -> PathBuf {
-    match fs::canonicalize(path) {
+    match config::fs::canonical_path(path) {
         Ok(canonical) => canonical,
         Err(error) => {
             tracing::debug!(%error, path = %path.display(), "canonicalize");

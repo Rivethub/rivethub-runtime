@@ -97,9 +97,9 @@ impl Home {
     }
 
     fn stdin(&self, event: &str, extra: &str) -> String {
+        let path = serde_json::to_string(&self.transcript().to_string_lossy()).unwrap_or_default();
         format!(
-            r#"{{"session_id":"{SESSION}","transcript_path":"{}","cwd":"/home/user/acmekit","hook_event_name":"{event}"{extra}}}"#,
-            self.transcript().display()
+            r#"{{"session_id":"{SESSION}","transcript_path":{path},"cwd":"/home/user/acmekit","hook_event_name":"{event}"{extra}}}"#
         )
     }
 

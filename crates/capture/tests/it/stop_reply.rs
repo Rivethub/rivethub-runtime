@@ -62,8 +62,8 @@ async fn a_stop_captures_the_reply_claude_writes_after_the_hook_starts()
     let hook = hook_in(home.path(), &posts)?;
     let now: Timestamp = "2026-10-10T12:00:02.000Z".parse()?;
     let stdin = format!(
-        r#"{{"session_id":"{SESSION}","transcript_path":"{}","hook_event_name":"Stop","last_assistant_message":"Hello there friend"}}"#,
-        transcript.display()
+        r#"{{"session_id":"{SESSION}","transcript_path":{},"hook_event_name":"Stop","last_assistant_message":"Hello there friend"}}"#,
+        serde_json::to_string(&transcript.to_string_lossy())?
     );
     let (run, written) = tokio::join!(
         hook.run(&stdin, now, "1791656243919-30e4c5d70"),

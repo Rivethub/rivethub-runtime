@@ -84,7 +84,12 @@ async fn posted_bodies(
     let inner = tempfile::tempdir()?;
     let transport = FakeTransport::new();
     let hook = hook_in(inner.path(), &transport)?;
-    let stdin = entry.stdin.replace("__TRANSCRIPT__", transcript_text);
+    let escaped = serde_json::to_string(transcript_text)?;
+    let inner_escaped = escaped
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .ok_or("quoted transcript path")?;
+    let stdin = entry.stdin.replace("__TRANSCRIPT__", inner_escaped);
     let run = hook.run(&stdin, now, "1791656243919-30e4c5d70").await;
     assert_eq!(run.exit, 0, "{}", run.stderr);
     let posts = transport.posts.lock().clone();
@@ -220,8 +225,8 @@ async fn a_turn_end_keys_rows_by_transcript_uuid_and_flushes_held_prompts()
     }
     assert!(transport.posts.lock().is_empty());
     let stop = format!(
-        r#"{{"session_id":"{session}","hook_event_name":"Stop","transcript_path":"{}"}}"#,
-        transcript.display()
+        r#"{{"session_id":"{session}","hook_event_name":"Stop","transcript_path":{}}}"#,
+        serde_json::to_string(&transcript.to_string_lossy())?
     );
     assert_eq!(hook.run(&stop, now, "k3").await.stderr, "");
     let posts = transport.posts.lock().clone();

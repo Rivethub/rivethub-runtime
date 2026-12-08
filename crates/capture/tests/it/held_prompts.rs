@@ -116,10 +116,8 @@ fn transcript(home: &Path, extra: &str) -> std::io::Result<PathBuf> {
 }
 
 fn stop(transcript: &Path) -> String {
-    format!(
-        r#"{{"session_id":"{SESSION}","hook_event_name":"Stop","transcript_path":"{}"}}"#,
-        transcript.display()
-    )
+    let path = serde_json::to_string(&transcript.to_string_lossy()).unwrap_or_default();
+    format!(r#"{{"session_id":"{SESSION}","hook_event_name":"Stop","transcript_path":{path}}}"#)
 }
 
 fn pending_dir(home: &Path) -> PathBuf {

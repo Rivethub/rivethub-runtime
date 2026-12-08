@@ -413,9 +413,9 @@ async fn a_codex_subagent_stop_captures_the_child_thread_linked_to_its_parent() 
     let home = tempfile::tempdir()?;
     let (parent, child) = codex_store(home.path())?;
     let payload = format!(
-        r#"{{"session_id":"{CODEX_PARENT}","turn_id":"turn-1","transcript_path":"{}","agent_transcript_path":"{}","cwd":"/home/user/acmekit","hook_event_name":"SubagentStop","model":"acme-reasoner","permission_mode":"bypassPermissions","stop_hook_active":false,"agent_id":"{CODEX_CHILD}","agent_type":"default","last_assistant_message":"196"}}"#,
-        parent.display(),
-        child.display()
+        r#"{{"session_id":"{CODEX_PARENT}","turn_id":"turn-1","transcript_path":{},"agent_transcript_path":{},"cwd":"/home/user/acmekit","hook_event_name":"SubagentStop","model":"acme-reasoner","permission_mode":"bypassPermissions","stop_hook_active":false,"agent_id":"{CODEX_CHILD}","agent_type":"default","last_assistant_message":"196"}}"#,
+        serde_json::to_string(&parent.to_string_lossy())?,
+        serde_json::to_string(&child.to_string_lossy())?
     );
     let captured = batch(home.path(), StoreHarness::Codex, &payload).await?;
     assert_eq!(

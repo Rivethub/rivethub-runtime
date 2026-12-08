@@ -27,7 +27,7 @@ pub struct Root {
 
 impl Root {
     pub fn open(path: &Path) -> Result<Self, TranscriptReaderError> {
-        let canonical = fs::canonicalize(path).map_err(unavailable)?;
+        let canonical = config::fs::canonical_path(path).map_err(unavailable)?;
         let metadata = fs::metadata(&canonical).map_err(unavailable)?;
         if !metadata.is_dir() {
             return Err(refused(path, "store root is not a directory"));
@@ -89,7 +89,7 @@ impl Root {
     }
 
     fn linked(&self, path: &Path) -> Result<Child, TranscriptReaderError> {
-        let resolved = fs::canonicalize(path).map_err(|error| io_read(path, error))?;
+        let resolved = config::fs::canonical_path(path).map_err(|error| io_read(path, error))?;
         if !resolved.starts_with(&self.canonical) {
             return Err(refused(path, "symlinks out of the store"));
         }
@@ -108,7 +108,7 @@ impl Root {
         path: &Path,
         metadata: &fs::Metadata,
     ) -> Result<Child, TranscriptReaderError> {
-        let resolved = fs::canonicalize(path).map_err(|error| io_read(path, error))?;
+        let resolved = config::fs::canonical_path(path).map_err(|error| io_read(path, error))?;
         if !resolved.starts_with(&self.canonical) {
             return Err(refused(path, "escapes the store"));
         }

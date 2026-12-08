@@ -282,9 +282,10 @@ async fn grok_hook_posts_the_updates_coordinate_and_native_call_id() -> TestResu
         return Err("expected a prompt and tool post".into());
     };
     assert_eq!(meta(tool, "session_jsonl_line"), &3);
+    let expected_file = config::fs::canonical_path(&file)?;
     assert_eq!(
         meta(tool, "session_jsonl_path"),
-        file.to_str().ok_or("fixture path")?
+        expected_file.to_str().ok_or("fixture path")?
     );
     assert_eq!(meta(tool, "tool_use_id"), "call-a");
     assert_eq!(ordered(rows, at(5)), ["Find it", "[tool] Read"]);
@@ -553,9 +554,10 @@ async fn opencode_v2_hook_positions_parts_by_native_event_and_part_order() -> Te
     let [_, tool, reply] = rows.as_slice() else {
         return Err("expected a prompt, tool and reply".into());
     };
+    let expected_file = config::fs::canonical_path(&file)?;
     assert_eq!(
         meta(tool, "session_sqlite_path"),
-        file.to_str().ok_or("fixture path")?
+        expected_file.to_str().ok_or("fixture path")?
     );
     assert_eq!(meta(tool, "session_store_position"), &131_073);
     assert_eq!(meta(reply, "session_store_position"), &131_074);

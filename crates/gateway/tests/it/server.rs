@@ -274,11 +274,11 @@ fn hub_probes_trust_the_shared_rivet_ca_unless_the_environment_names_one() {
     assert_eq!(
         fallback.private_ca.as_deref(),
         Some(
-            shared
-                .path()
-                .canonicalize()
+            config::fs::canonical_path(shared.path())
                 .expect("shared dir")
-                .join("rivet-ca/intermediate/chain.pem")
+                .join("rivet-ca")
+                .join("intermediate")
+                .join("chain.pem")
                 .as_path()
         )
     );
