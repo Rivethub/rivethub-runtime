@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
 
 use crate::enums::LogLevel;
 
@@ -134,12 +135,11 @@ impl Environment {
         V: AsRef<OsStr>,
         I: IntoIterator<Item = (V, V)>,
     {
-        Self {
-            vars: vars
-                .into_iter()
-                .map(|(key, value)| (key.as_ref().to_owned(), value.as_ref().to_owned()))
-                .collect(),
+        let mut env = Self::default();
+        for (key, value) in vars {
+            env.insert_entry(key.as_ref().to_owned(), value.as_ref().to_owned());
         }
+        env
     }
 
     pub fn from_process() -> Self {
@@ -149,14 +149,52 @@ impl Environment {
     }
 
     pub fn get(&self, name: &str) -> Option<&OsStr> {
-        self.vars.get(OsStr::new(name)).map(OsString::as_os_str)
+        if let Some(value) = self.vars.get(OsStr::new(name)) {
+            return Some(value.as_os_str());
+        }
+        #[cfg(windows)]
+        {
+            self.vars
+                .iter()
+                .find(|(key, _)| {
+                    key.to_str()
+                        .is_some_and(|key| key.eq_ignore_ascii_case(name))
+                })
+                .map(|(_, value)| value.as_os_str())
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
     }
 
     #[must_use]
     pub fn with_override(mut self, name: &str, value: impl AsRef<OsStr>) -> Self {
-        self.vars
-            .insert(OsString::from(name), value.as_ref().to_owned());
+        self.insert_entry(OsString::from(name), value.as_ref().to_owned());
         self
+    }
+
+    fn insert_entry(&mut self, key: OsString, value: OsString) {
+        #[cfg(windows)]
+        if let Some(existing) = self.matching_key(&key) {
+            self.vars.remove(&existing);
+        }
+        self.vars.insert(key, value);
+    }
+
+    #[cfg(windows)]
+    fn matching_key(&self, name: &OsStr) -> Option<OsString> {
+        if self.vars.contains_key(name) {
+            return Some(name.to_owned());
+        }
+        let target = name.to_str()?;
+        self.vars
+            .keys()
+            .find(|key| {
+                key.to_str()
+                    .is_some_and(|key| key.eq_ignore_ascii_case(target))
+            })
+            .cloned()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&OsString, &OsString)> {
@@ -175,8 +213,45 @@ impl Environment {
         self.setting(Alias::UsersFile)
     }
 
-    pub fn home(&self) -> Option<&str> {
-        self.text("HOME")
+    pub fn home(&self) -> Option<String> {
+        if let Some(home) = self.text("HOME").filter(|value| !value.is_empty()) {
+            return Some(home.to_owned());
+        }
+        #[cfg(windows)]
+        {
+            if let Some(profile) = self.text("USERPROFILE").filter(|value| !value.is_empty()) {
+                return Some(profile.to_owned());
+            }
+            if let (Some(drive), Some(path)) = (
+                self.text("HOMEDRIVE").filter(|value| !value.is_empty()),
+                self.text("HOMEPATH").filter(|value| !value.is_empty()),
+            ) {
+                return Some(format!("{drive}{path}"));
+            }
+        }
+        None
+    }
+
+    pub fn home_path(&self) -> Option<PathBuf> {
+        if let Some(home) = self.get("HOME").filter(|value| !value.is_empty()) {
+            return Some(PathBuf::from(home));
+        }
+        #[cfg(windows)]
+        {
+            if let Some(profile) = self.get("USERPROFILE").filter(|value| !value.is_empty()) {
+                return Some(PathBuf::from(profile));
+            }
+            if let (Some(drive), Some(path)) = (
+                self.get("HOMEDRIVE").filter(|value| !value.is_empty()),
+                self.get("HOMEPATH").filter(|value| !value.is_empty()),
+            ) {
+                let mut combined = OsString::with_capacity(drive.len() + path.len());
+                combined.push(drive);
+                combined.push(path);
+                return Some(PathBuf::from(combined));
+            }
+        }
+        None
     }
 
     #[must_use]
@@ -203,10 +278,22 @@ impl Environment {
     pub fn node_name(&self, hostname: &str) -> Result<String, crate::ConfigError> {
         self.setting(Alias::NodeName)
             .or_else(|| self.setting(Alias::NodeId))
-            .or_else(|| self.trimmed("HOSTNAME"))
+            .or_else(|| self.host_env())
             .or_else(|| Some(hostname.trim()).filter(|name| !name.is_empty()))
             .map(str::to_owned)
             .ok_or(crate::ConfigError::NodeName)
+    }
+
+    fn host_env(&self) -> Option<&str> {
+        let hostname = self.trimmed("HOSTNAME");
+        #[cfg(windows)]
+        {
+            hostname.or_else(|| self.trimmed("COMPUTERNAME"))
+        }
+        #[cfg(not(windows))]
+        {
+            hostname
+        }
     }
 
     pub fn cloud_switched_off(&self) -> Result<bool, crate::ConfigError> {

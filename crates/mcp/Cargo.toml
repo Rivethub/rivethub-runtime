@@ -14,7 +14,6 @@ async-trait = { workspace = true }
 axum = { workspace = true }
 jiff = { workspace = true }
 kernel = { workspace = true }
-nix = { workspace = true }
 percent-encoding = { workspace = true }
 reqwest = { workspace = true }
 rmcp = { workspace = true, features = ["server", "client", "transport-io", "transport-child-process", "transport-streamable-http-server", "transport-streamable-http-client-reqwest"] }
@@ -32,6 +31,9 @@ url = { workspace = true }
 strum = { workspace = true }
 uuid = { workspace = true }
 wire = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

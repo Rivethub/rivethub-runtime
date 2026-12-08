@@ -1,15 +1,35 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use nix::errno::Errno;
-use nix::sys::signal::kill;
-use nix::unistd::Pid;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt as _;
 
 use super::PID_FILE_NAME;
 use crate::NodeClaim;
 use crate::StateError;
+
+#[cfg(windows)]
+const PID_LOCK_FILE_NAME: &str = "rivethub.pid.lock";
+
+#[cfg(unix)]
+fn open_no_follow(path: &Path, options: &mut OpenOptions) -> std::io::Result<File> {
+    options.custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
+    options.open(path)
+}
+
+#[cfg(not(unix))]
+fn open_no_follow(path: &Path, options: &OpenOptions) -> std::io::Result<File> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing to follow symlink",
+        )),
+        Ok(_) => options.open(path),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => options.open(path),
+        Err(source) => Err(source),
+    }
+}
 
 pub(super) fn ensure_directory(directory: &Path) -> Result<(), StateError> {
     match std::fs::symlink_metadata(directory) {
@@ -47,9 +67,20 @@ pub(super) fn ensure_directory(directory: &Path) -> Result<(), StateError> {
     }
 }
 
+#[cfg(unix)]
+fn valid_claim_pid(pid: u32) -> bool {
+    pid > 1 && i32::try_from(pid).is_ok()
+}
+
+#[cfg(not(unix))]
+fn valid_claim_pid(pid: u32) -> bool {
+    pid > 0 && i32::try_from(pid).is_ok()
+}
+
+#[cfg(not(windows))]
 pub(super) fn claim(directory: &Path, pid: u32) -> Result<NodeClaim, StateError> {
     let pid_path = directory.join(PID_FILE_NAME);
-    if pid <= 1 || i32::try_from(pid).is_err() {
+    if !valid_claim_pid(pid) {
         return Err(StateError::InvalidOwner { path: pid_path });
     }
     ensure_directory(directory)?;
@@ -73,7 +104,7 @@ pub(super) fn claim(directory: &Path, pid: u32) -> Result<NodeClaim, StateError>
     }
     let mut file = match held {
         Some(file) => file,
-        None => match open_pid(&pid_path) {
+        None => match open_locked(&pid_path) {
             Ok(file) => file,
             Err(StateError::Locked { path }) if path == pid_path => {
                 return Err(node_already_running(&pid_path));
@@ -90,13 +121,62 @@ pub(super) fn claim(directory: &Path, pid: u32) -> Result<NodeClaim, StateError>
     }
 }
 
+#[cfg(windows)]
+pub(super) fn claim(directory: &Path, pid: u32) -> Result<NodeClaim, StateError> {
+    let pid_path = directory.join(PID_FILE_NAME);
+    let lock_path = directory.join(PID_LOCK_FILE_NAME);
+    if !valid_claim_pid(pid) {
+        return Err(StateError::InvalidOwner { path: pid_path });
+    }
+    ensure_directory(directory)?;
+    let locks = match check(directory) {
+        Ok(locks) => locks,
+        Err(StateError::Locked { path }) if path == pid_path || path == lock_path => {
+            return Err(node_already_running(&pid_path));
+        }
+        Err(StateError::LiveOwner { path, pid }) if path == pid_path => {
+            return Err(StateError::AlreadyRunning { pid });
+        }
+        Err(error) => return Err(error),
+    };
+    let mut held = None;
+    for (path, file) in locks {
+        if path == lock_path {
+            held = Some(file);
+        } else {
+            drop(file);
+        }
+    }
+    let lock_file = match held {
+        Some(file) => file,
+        None => match open_locked(&lock_path) {
+            Ok(file) => file,
+            Err(StateError::Locked { path }) if path == lock_path => {
+                return Err(node_already_running(&pid_path));
+            }
+            Err(error) => return Err(error),
+        },
+    };
+    let mut pid_file = open_no_follow(
+        &pid_path,
+        OpenOptions::new().read(true).write(true).create(true),
+    )
+    .map_err(|source| inspect(&pid_path, source))?;
+    match rewrite(&mut pid_file, &pid_path, pid) {
+        Ok(()) => {
+            drop(pid_file);
+            Ok(NodeClaim::hold(lock_file, pid_path, lock_path))
+        }
+        Err(StateError::LiveOwner { path, pid }) if path == pid_path => {
+            Err(StateError::AlreadyRunning { pid })
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn node_already_running(path: &Path) -> StateError {
     #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
-    let Ok(mut file) = OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
-        .open(path)
-    else {
+    let Ok(mut file) = open_no_follow(path, OpenOptions::new().read(true)) else {
         return StateError::Locked {
             path: path.to_owned(),
         };
@@ -134,14 +214,12 @@ pub(super) fn check(directory: &Path) -> Result<Vec<(PathBuf, File)>, StateError
         if directory_lock_is_stale(&entry, &path)? {
             continue;
         }
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
-            .open(&path)
-            .map_err(|source| StateError::Inspect {
-                path: path.clone(),
-                source,
+        let mut file =
+            open_no_follow(&path, OpenOptions::new().read(true).write(true)).map_err(|source| {
+                StateError::Inspect {
+                    path: path.clone(),
+                    source,
+                }
             })?;
         match file.try_lock() {
             Ok(()) => {}
@@ -164,13 +242,8 @@ pub(super) fn check(directory: &Path) -> Result<Vec<(PathBuf, File)>, StateError
     Ok(locks)
 }
 
-fn open_pid(path: &Path) -> Result<File, StateError> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
-        .open(path)
+fn open_locked(path: &Path) -> Result<File, StateError> {
+    let file = open_no_follow(path, OpenOptions::new().read(true).write(true).create(true))
         .map_err(|source| StateError::Inspect {
             path: path.to_owned(),
             source,
@@ -247,13 +320,10 @@ fn owner_state(path: &Path, text: &str) -> Result<OwnerState, StateError> {
             path: path.to_owned(),
         });
     }
-    match kill(Pid::from_raw(raw), None) {
-        Ok(()) | Err(Errno::EPERM) => Ok(OwnerState::Live(pid)),
-        Err(Errno::ESRCH) => Ok(OwnerState::Stale),
-        Err(error) => Err(StateError::Inspect {
-            path: path.to_owned(),
-            source: error.into(),
-        }),
+    if crate::process_alive(pid) {
+        Ok(OwnerState::Live(pid))
+    } else {
+        Ok(OwnerState::Stale)
     }
 }
 

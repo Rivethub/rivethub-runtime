@@ -8,9 +8,10 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+dunce.workspace = true
+hostname.workspace = true
 ipnet.workspace = true
 jiff.workspace = true
-nix.workspace = true
 regress.workspace = true
 serde = { workspace = true }
 serde_ignored.workspace = true
@@ -20,6 +21,12 @@ strum.workspace = true
 thiserror = { workspace = true }
 url = { workspace = true, features = ["serde"] }
 wire.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+sysinfo.workspace = true
 
 [dev-dependencies]
 libtest-mimic.workspace = true

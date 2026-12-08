@@ -24,39 +24,50 @@ impl ConfigLocation {
 }
 
 pub fn shared_dir(env: &Environment) -> PathBuf {
-    PathBuf::from(
-        env.configured_shared_dir()
-            .map_or_else(|| DEFAULT_SHARED_DIR.to_owned(), str::to_owned),
-    )
+    if let Some(configured) = env.configured_shared_dir() {
+        return PathBuf::from(configured);
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(paths) = Paths::new(env) {
+            return paths.state_dir().join("shared");
+        }
+    }
+    PathBuf::from(DEFAULT_SHARED_DIR)
 }
 
 #[must_use]
 pub fn normalize(path: &Path) -> PathBuf {
-    let absolute = path.is_absolute();
+    let mut prefix: Option<&OsStr> = None;
+    let mut has_root = false;
     let mut parts: Vec<&OsStr> = Vec::new();
     for component in path.components() {
         match component {
-            Component::RootDir | Component::CurDir => {}
+            Component::Prefix(value) => prefix = Some(value.as_os_str()),
+            Component::RootDir => has_root = true,
+            Component::CurDir => {}
             Component::ParentDir => {
                 let pop = parts.last().is_some_and(|last| *last != "..");
                 if pop {
                     parts.pop();
-                } else if !absolute {
+                } else if !has_root {
                     parts.push(OsStr::new(".."));
                 }
             }
-            Component::Prefix(prefix) => parts.push(prefix.as_os_str()),
             Component::Normal(part) => parts.push(part),
         }
     }
     let mut normalized = PathBuf::new();
-    if absolute {
+    if let Some(prefix) = prefix {
+        normalized.push(prefix);
+    }
+    if has_root {
         normalized.push(Component::RootDir.as_os_str());
     }
     for part in parts {
         normalized.push(part);
     }
-    if !absolute && normalized.as_os_str().is_empty() {
+    if normalized.as_os_str().is_empty() {
         normalized.push(".");
     }
     normalized
@@ -70,10 +81,7 @@ pub struct Paths {
 
 impl Paths {
     pub fn new(env: &Environment) -> Result<Self, crate::ConfigError> {
-        let home = env
-            .get("HOME")
-            .map(PathBuf::from)
-            .ok_or(crate::ConfigError::Home)?;
+        let home = env.home_path().ok_or(crate::ConfigError::Home)?;
         if !absolute_without_parents(&home) {
             return Err(crate::ConfigError::Home);
         }
@@ -198,17 +206,40 @@ pub enum StateError {
 pub struct NodeClaim {
     file: std::fs::File,
     path: PathBuf,
+    #[cfg(windows)]
+    lock_path: PathBuf,
 }
 
 impl NodeClaim {
+    #[cfg(not(windows))]
     pub(super) fn hold(file: std::fs::File, path: PathBuf) -> Self {
         Self { file, path }
     }
 
+    #[cfg(windows)]
+    pub(super) fn hold(file: std::fs::File, path: PathBuf, lock_path: PathBuf) -> Self {
+        Self {
+            file,
+            path,
+            lock_path,
+        }
+    }
+
     pub fn release(self) -> Result<(), StateError> {
         let path = self.path;
-        let removed = std::fs::remove_file(&path);
+        #[cfg(windows)]
+        let lock_path = self.lock_path;
         drop(self.file);
+        let removed = std::fs::remove_file(&path);
+        #[cfg(windows)]
+        if let Err(source) = std::fs::remove_file(&lock_path)
+            && source.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(StateError::Inspect {
+                path: lock_path,
+                source,
+            });
+        }
         match removed {
             Ok(()) => Ok(()),
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -247,13 +278,19 @@ pub fn adopt_legacy_state(env: &Environment) -> Result<Option<String>, StateErro
     if !legacy_meta.is_dir() {
         return Ok(None);
     }
-    let _locks = state_owner::check(&legacy)?;
+    let locks = state_owner::check(&legacy)?;
+    #[cfg(windows)]
+    drop(locks);
     match std::fs::rename(&legacy, &hub) {
-        Ok(()) => Ok(Some(format!(
-            "moved legacy state {} to {} once at first start",
-            legacy.display(),
-            hub.display()
-        ))),
+        Ok(()) => {
+            #[cfg(not(windows))]
+            drop(locks);
+            Ok(Some(format!(
+                "moved legacy state {} to {} once at first start",
+                legacy.display(),
+                hub.display()
+            )))
+        }
         Err(source) => Err(StateError::Move {
             from: legacy,
             to: hub,

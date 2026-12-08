@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::path::PathBuf;
 
 use super::StoreRoots;
@@ -10,8 +9,10 @@ fn setting<'a>(env: &'a Environment, name: &str) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
-fn home(env: &Environment) -> Option<&Path> {
-    env.home().filter(|home| !home.is_empty()).map(Path::new)
+fn home(env: &Environment) -> Option<PathBuf> {
+    env.home()
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
 }
 
 fn home_dir(env: &Environment, relative: &str) -> Option<PathBuf> {
@@ -80,6 +81,6 @@ pub fn store_roots(env: &Environment) -> StoreRoots {
 pub fn claude_config_file(env: &Environment) -> Option<PathBuf> {
     setting(env, "CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
-        .or_else(|| home(env).map(Path::to_path_buf))
+        .or_else(|| home(env))
         .map(|directory| directory.join(".claude.json"))
 }
