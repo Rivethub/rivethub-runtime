@@ -5,7 +5,9 @@ all-features = true
 version = 2
 yanked = "deny"
 unmaintained = "workspace"
-ignore = []
+ignore = [
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 (via age's x25519-dalek) selects the AVX-512 backend only on nightly builds; rh builds on stable 1.99.0, and x25519 x-only multiplication is unaffected. Drop once age moves to curve25519-dalek >= 5.1.0." },
+]
 
 [licenses]
 version = 2
