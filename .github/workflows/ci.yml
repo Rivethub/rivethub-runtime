@@ -92,10 +92,10 @@ jobs:
           tool: cargo-nextest
       - name: Postgres with pgvector
         run: |
-          brew install postgresql@17 pgvector
-          echo "$(brew --prefix postgresql@17)/bin" >> "$GITHUB_PATH"
-          brew services start postgresql@17
-          for _ in $(seq 1 30); do "$(brew --prefix postgresql@17)/bin/pg_isready" -h 127.0.0.1 && break; sleep 1; done
+          brew install postgresql@18 pgvector
+          echo "$(brew --prefix postgresql@18)/bin" >> "$GITHUB_PATH"
+          brew services start postgresql@18
+          for _ in $(seq 1 30); do "$(brew --prefix postgresql@18)/bin/pg_isready" -h 127.0.0.1 && break; sleep 1; done
           echo "DATABASE_URL=postgres://$(whoami)@127.0.0.1:5432/postgres" >> "$GITHUB_ENV"
       - name: Postgres without disk syncing
         run: psql "$DATABASE_URL" -c "alter system set fsync=off" -c "alter system set synchronous_commit=off" -c "alter system set full_page_writes=off" -c "select pg_reload_conf()"
