@@ -201,7 +201,7 @@ async fn a_result_after_the_slice_fills_the_pending_call_id() -> TestResult {
 #[tokio::test]
 async fn sibling_and_cwd_task_directories_are_read() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
+    let root = config::fs::canonical_path(dir.path())?;
     write(
         &root,
         &format!("{TASK}/local_old.json"),
@@ -217,8 +217,8 @@ async fn sibling_and_cwd_task_directories_are_read() -> TestResult {
         &root,
         &format!("{TASK}/local_new.json"),
         &format!(
-            r#"{{"cliSessionId":"c2","createdAt":1700000000000,"cwd":"{}"}}"#,
-            cwd.display()
+            r#"{{"cliSessionId":"c2","createdAt":1700000000000,"cwd":{}}}"#,
+            serde_json::to_string(&cwd.to_string_lossy())?
         ),
     )?;
     write(

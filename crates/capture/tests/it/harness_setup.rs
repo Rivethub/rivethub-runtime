@@ -56,7 +56,11 @@ fn machine_with_plugin(plugin: bool) -> Result<Machine, Box<dyn std::error::Erro
 
 impl Machine {
     fn path(&self, relative: &str) -> PathBuf {
-        self.home.path().join(relative)
+        relative
+            .split('/')
+            .fold(self.home.path().to_path_buf(), |path, segment| {
+                path.join(segment)
+            })
     }
 
     fn write(&self, relative: &str, text: &str) -> TestResult {
@@ -1055,7 +1059,9 @@ fn hermes_recall_connects_and_disconnects_leaving_the_config_as_it_was() -> Test
         .and_then(serde_yaml_ng::Value::as_str)
         .ok_or("the wrapper script")?;
     let env_file = machine.path(".rivethub/.env");
-    assert!(script.contains(&env_file.to_string_lossy().into_owned()));
+    let env_text = env_file.to_string_lossy();
+    let expected_env = shlex::try_quote(&env_text)?;
+    assert!(script.contains(expected_env.as_ref()), "{script}");
     assert!(script.ends_with(&format!("exec {RH} mcp")));
     assert_eq!(
         machine.probe("hermes")?.recall.state,

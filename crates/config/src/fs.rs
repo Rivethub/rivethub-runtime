@@ -6,7 +6,8 @@ use std::os::unix::fs::PermissionsExt as _;
 
 #[cfg(unix)]
 pub fn sync_dir(path: &Path) -> io::Result<()> {
-    std::fs::File::open(path)?.sync_all()
+    let canonical = std::fs::canonicalize(path)?;
+    std::fs::File::open(canonical)?.sync_all()
 }
 
 #[cfg(not(unix))]

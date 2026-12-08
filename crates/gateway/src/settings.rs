@@ -232,7 +232,7 @@ fn canonical_dir(path: PathBuf) -> PathBuf {
     let mut missing = Vec::new();
     let mut cursor = path.clone();
     loop {
-        match std::fs::canonicalize(&cursor) {
+        match config::fs::canonical_path(&cursor) {
             Ok(mut found) => {
                 for name in missing.into_iter().rev() {
                     found.push(name);

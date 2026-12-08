@@ -69,6 +69,8 @@ fn session_tool_schemas_match_snapshot() {
     let actual = serde_json::to_string_pretty(&tools).expect("tools json");
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/session-tools.json");
-    let expected = std::fs::read_to_string(&path).expect("session tool snapshot");
+    let expected = std::fs::read_to_string(&path)
+        .expect("session tool snapshot")
+        .replace("\r\n", "\n");
     assert_eq!(actual.trim_end(), expected.trim_end());
 }

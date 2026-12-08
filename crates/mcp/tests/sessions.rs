@@ -146,11 +146,10 @@ async fn import_preview_keeps_bundle_text_on_its_own_line() {
     let listed = support::call(
         &ana.server,
         "session_import",
-        &serde_json::json!({
-            "path": path_text(&bundle),
-            "dry_run": true,
-        })
-        .to_string(),
+        &format!(
+            r#"{{"path":{},"dry_run":true}}"#,
+            serde_json::to_string(&path_text(&bundle)).expect("bundle json")
+        ),
     )
     .await;
 
@@ -230,8 +229,8 @@ async fn sanitize_then_import_round_trips() {
     std::fs::copy(&clean, &received).expect("hand over");
     let arguments = |dry_run: bool| {
         format!(
-            r#"{{"path":"{}","dry_run":{dry_run}}}"#,
-            path_text(&received)
+            r#"{{"path":{},"dry_run":{dry_run}}}"#,
+            serde_json::to_string(&path_text(&received)).expect("received json")
         )
     };
 
@@ -429,7 +428,10 @@ async fn no_tool_accepts_a_remote_target() {
         ("session_import", r#"{"path":"../x.json"}"#.to_owned()),
         (
             "session_import",
-            serde_json::json!({"path": path_text(&outside)}).to_string(),
+            format!(
+                r#"{{"path":{}}}"#,
+                serde_json::to_string(&path_text(&outside)).expect("outside json")
+            ),
         ),
         (
             "session_import",
@@ -501,7 +503,10 @@ async fn reads_refuse_hidden_directories_and_symlink_escapes() {
         let result = support::call(
             &dana.server,
             "session_import",
-            &serde_json::json!({"path": path_text(&path)}).to_string(),
+            &format!(
+                r#"{{"path":{}}}"#,
+                serde_json::to_string(&path_text(&path)).expect("path json")
+            ),
         )
         .await;
         assert_eq!(result.is_error, Some(true));
