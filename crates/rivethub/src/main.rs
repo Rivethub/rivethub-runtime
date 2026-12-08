@@ -172,8 +172,12 @@ async fn wait_stop_marker(marker: Option<&std::path::Path>) {
         return;
     };
     loop {
-        if marker.exists() {
-            return;
+        match cli::stop_marker_triggered(marker) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::debug!(%error, "ignoring unreadable stop marker");
+            }
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }

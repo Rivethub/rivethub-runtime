@@ -19,6 +19,81 @@ pub fn stop_marker_path(state_dir: &Path, pid: u32) -> PathBuf {
     state_dir.join("run").join(format!("stop.{pid}"))
 }
 
+pub fn write_stop_marker(state_dir: &Path, pid: u32) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static STOP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let marker = stop_marker_path(state_dir, pid);
+    if let Some(parent) = marker.parent() {
+        let existed = parent.exists();
+        std::fs::create_dir_all(parent)?;
+        if !existed {
+            config::fs::set_private_dir(parent)?;
+        }
+    }
+    let seq = STOP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut staged_os = marker.as_os_str().to_os_string();
+    staged_os.push(format!(".{}.{seq}.tmp", std::process::id()));
+    let staged = PathBuf::from(staged_os);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.share_mode(0);
+    }
+    let mut file = options.open(&staged)?;
+    let write_result = config::fs::set_private_file(&staged).and_then(|()| {
+        #[cfg(windows)]
+        if config::fs::is_shared_file_handle(&file)? {
+            return Err(std::io::Error::new(
+                ErrorKind::PermissionDenied,
+                "staged stop marker retained shared Windows ACL",
+            ));
+        }
+        file.write_all(b"stop\n")?;
+        file.sync_all()
+    });
+    drop(file);
+    if let Err(error) = write_result {
+        drop(std::fs::remove_file(&staged));
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&staged, &marker) {
+        drop(std::fs::remove_file(&staged));
+        return Err(error);
+    }
+    Ok(marker)
+}
+
+pub fn stop_marker_triggered(marker: &Path) -> std::io::Result<bool> {
+    let meta = match std::fs::symlink_metadata(marker) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Ok(false);
+    }
+    let file = match OpenOptions::new().read(true).open(marker) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.is_file() {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    {
+        Ok(!config::fs::is_shared_file_handle(&file)?)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(true)
+    }
+}
+
 pub(crate) async fn read_pid(env: &Environment) -> Result<Option<u32>, Error> {
     let paths = Paths::new(env)?;
     let root = paths.state_dir();
@@ -154,16 +229,8 @@ async fn signal_stop(env: &Environment, pid: u32) -> Result<StopOutcome, Error> 
     else {
         return Ok(StopOutcome::NotRunning);
     };
-    let marker = stop_marker_path(&state_dir, pid);
-    let write_marker = marker.clone();
-    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        if let Some(parent) = write_marker.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&write_marker, b"stop\n")?;
-        Ok(())
-    })
-    .await??;
+    let marker_dir = state_dir.clone();
+    let marker = tokio::task::spawn_blocking(move || write_stop_marker(&marker_dir, pid)).await??;
     let wait_result = tokio::task::spawn_blocking(move || -> Result<(), Error> {
         match process
             .wait(Some(WINDOWS_GRACEFUL_STOP))

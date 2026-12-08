@@ -73,32 +73,32 @@ pub fn canonical_path(path: &Path) -> io::Result<PathBuf> {
 
 #[cfg(windows)]
 mod windows_acl {
+    use std::ffi::OsString;
     use std::fs::File;
     use std::io;
+    use std::os::windows::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use win_custody::{ObjectSecurityDescriptor, OwnedSid, SecurityDescriptor};
 
     static OWNER_SID: OnceLock<String> = OnceLock::new();
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempCleanup(PathBuf);
+
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            drop(std::fs::remove_file(&self.0));
+        }
+    }
 
     pub(super) fn restrict(path: &Path, is_dir: bool) -> io::Result<()> {
         let sid = current_user_sid()?;
         if is_dir && std::fs::read_dir(path)?.next().is_some() {
-            let grant = format!("*{sid}:(OI)(CI)(F)");
-            let output = Command::new(icacls_exe())
-                .arg(path)
-                .args(["/inheritance:r", "/grant:r", &grant, "/q"])
-                .output()?;
-            if !output.status.success() {
-                return Err(io::Error::other(format!(
-                    "icacls failed for {}: {}",
-                    path.display(),
-                    String::from_utf8_lossy(&output.stderr).trim()
-                )));
-            }
-            return Ok(());
+            return restrict_non_empty_dir(path, sid);
         }
         let sddl = if is_dir {
             format!("D:P(A;OICI;FA;;;{sid})")
@@ -106,6 +106,61 @@ mod windows_acl {
             format!("D:P(A;;FA;;;{sid})")
         };
         SecurityDescriptor::from_sddl(&sddl)?.apply_to_tree(path, true)
+    }
+
+    fn restrict_non_empty_dir(path: &Path, sid: &str) -> io::Result<()> {
+        let canonical = super::canonical_path(path)?;
+        let parent = canonical.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot restrict non-empty root directory without parent",
+            )
+        })?;
+        let name = canonical.file_name().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot determine directory name for ACL restore",
+            )
+        })?;
+        let env = crate::Environment::from_process();
+        let temp_root = env
+            .get("TEMP")
+            .or_else(|| env.get("TMP"))
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| parent.to_path_buf());
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let restore_path =
+            temp_root.join(format!("rh-acl-restore-{}-{seq}.tmp", std::process::id()));
+        let _cleanup = TempCleanup(restore_path.clone());
+        let mut content = OsString::from(name);
+        content.push(format!("\r\nD:P(A;OICI;FA;;;{sid})\r\n"));
+        let mut bytes = Vec::with_capacity(content.len().saturating_mul(2));
+        for code in content.encode_wide() {
+            bytes.extend_from_slice(&code.to_le_bytes());
+        }
+        std::fs::write(&restore_path, bytes)?;
+        let output = Command::new(icacls_exe())
+            .arg(parent)
+            .arg("/restore")
+            .arg(&restore_path)
+            .arg("/q")
+            .output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "icacls /restore failed for {}: {}",
+                canonical.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        let descriptor = ObjectSecurityDescriptor::query_file(&canonical)?;
+        if dacl_is_shared(&descriptor, sid)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "directory retained shared Windows ACL after restriction",
+            ));
+        }
+        Ok(())
     }
 
     fn icacls_exe() -> PathBuf {
@@ -119,7 +174,8 @@ mod windows_acl {
     }
 
     pub(super) fn is_shared_handle(file: &File) -> io::Result<bool> {
-        let owner_sid = OwnedSid::from_string(current_user_sid()?)?;
+        let sid = current_user_sid()?;
+        let owner_sid = OwnedSid::from_string(sid)?;
         let system_sid = OwnedSid::from_string("S-1-5-18")?;
         let admins_sid = OwnedSid::from_string("S-1-5-32-544")?;
         let descriptor = ObjectSecurityDescriptor::query_kernel_object(file)?;
@@ -134,6 +190,13 @@ mod windows_acl {
         if !owner_allowed {
             return Ok(true);
         }
+        dacl_is_shared(&descriptor, sid)
+    }
+
+    fn dacl_is_shared(descriptor: &ObjectSecurityDescriptor, sid: &str) -> io::Result<bool> {
+        let owner_sid = OwnedSid::from_string(sid)?;
+        let system_sid = OwnedSid::from_string("S-1-5-18")?;
+        let admins_sid = OwnedSid::from_string("S-1-5-32-544")?;
         let dacl = match descriptor.dacl() {
             Ok(dacl) => dacl,
             Err(_) => return Ok(true),

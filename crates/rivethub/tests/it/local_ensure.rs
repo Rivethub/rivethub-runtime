@@ -133,11 +133,7 @@ impl Drop for Node {
             }
             #[cfg(not(unix))]
             {
-                let marker = cli::stop_marker_path(&self.path().join(".rivethub"), pid);
-                if let Some(parent) = marker.parent() {
-                    drop(std::fs::create_dir_all(parent));
-                }
-                drop(std::fs::write(&marker, b"stop\n"));
+                drop(cli::write_stop_marker(&self.path().join(".rivethub"), pid));
             }
         }
     }

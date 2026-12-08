@@ -101,6 +101,44 @@ fn windows_environment_is_case_insensitive_and_supports_windows_fallbacks() -> T
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+fn set_private_dir_strips_explicit_grants_on_non_empty_dir_and_preserves_child_acls() -> TestResult
+{
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "rivethub-config-acl-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let outcome = (|| -> TestResult {
+        let child = dir.join("child.txt");
+        std::fs::write(&child, "keep")?;
+        let grant_dir = std::process::Command::new("icacls")
+            .arg(&dir)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)(R)", "/q"])
+            .output()?;
+        assert!(grant_dir.status.success());
+        let grant_child = std::process::Command::new("icacls")
+            .arg(&child)
+            .args(["/inheritance:r", "/grant", "*S-1-1-0:(R)", "/q"])
+            .output()?;
+        assert!(grant_child.status.success());
+
+        config_fs::set_private_dir(&dir)?;
+
+        let new_child = dir.join("fresh.txt");
+        std::fs::write(&new_child, "private")?;
+        assert!(!config_fs::is_shared_file(&new_child)?);
+        assert!(config_fs::is_shared_file(&child)?);
+        Ok(())
+    })();
+    std::fs::remove_dir_all(&dir)?;
+    outcome
+}
+
 #[cfg(not(windows))]
 #[test]
 fn unix_shared_dir_uses_default_and_paths_require_home() -> TestResult {

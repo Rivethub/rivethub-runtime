@@ -164,11 +164,7 @@ pub async fn stop(started: Started) -> TestResult<String> {
     {
         let pid = child.id().ok_or("process already stopped")?;
         if let Some(state_dir) = state_dir {
-            let marker = cli::stop_marker_path(&state_dir, pid);
-            if let Some(parent) = marker.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&marker, b"stop\n")?;
+            cli::write_stop_marker(&state_dir, pid)?;
         } else {
             child.kill().await?;
         }

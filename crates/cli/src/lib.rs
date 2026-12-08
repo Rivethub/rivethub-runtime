@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 pub use error::Error;
 pub use exit::Exit;
 pub use local::Prepared;
-pub use process::stop_marker_path;
+pub use process::{stop_marker_path, stop_marker_triggered, write_stop_marker};
 pub use roots::ServiceRoot;
 pub use status::recall_origin;
 pub use tree::{Cli, Command, ConfigCommand};

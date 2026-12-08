@@ -157,29 +157,68 @@ pub(super) fn claim(directory: &Path, pid: u32) -> Result<NodeClaim, StateError>
         Err(error) => return Err(error),
     };
     drop(other_locks);
-    let mut pid_file = open_no_follow(
-        &pid_path,
-        OpenOptions::new().read(true).write(true).create(true),
-    )
-    .map_err(|source| inspect(&pid_path, source))?;
-    match rewrite(&mut pid_file, &pid_path, pid) {
-        Ok(()) => {
-            drop(pid_file);
-            crate::fs::set_private_file(&pid_path).map_err(|source| inspect(&pid_path, source))?;
-            write_windows_identity(&identity_path, pid)?;
-            Ok(NodeClaim::hold(lock_file, pid_path, identity_path))
-        }
-        Err(StateError::LiveOwner { path, pid }) if path == pid_path => {
-            Err(StateError::AlreadyRunning { pid })
-        }
-        Err(error) => Err(error),
+    verify_windows_pid_claimable(&pid_path, pid)?;
+    write_windows_private_staged(&pid_path, &format!("{pid}\n"))?;
+    write_windows_identity(&identity_path, pid)?;
+    Ok(NodeClaim::hold(lock_file, pid_path, identity_path))
+}
+
+#[cfg(windows)]
+fn verify_windows_pid_claimable(pid_path: &Path, pid: u32) -> Result<(), StateError> {
+    let mut file = match open_no_follow(pid_path, OpenOptions::new().read(true)) {
+        Ok(file) => file,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(inspect(pid_path, source)),
+    };
+    let text = read_text(&mut file, pid_path)?;
+    match owner_state(pid_path, &text)? {
+        OwnerState::Empty | OwnerState::Stale => Ok(()),
+        OwnerState::Live(owner) if owner == pid => Ok(()),
+        OwnerState::Live(owner) => Err(StateError::AlreadyRunning { pid: owner }),
     }
 }
 
 #[cfg(windows)]
-fn write_windows_identity(identity_path: &Path, pid: u32) -> Result<(), StateError> {
+fn write_windows_private_staged(destination: &Path, content: &str) -> Result<(), StateError> {
     use std::os::windows::fs::OpenOptionsExt as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
+    static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut staged_os = destination.as_os_str().to_os_string();
+    staged_os.push(format!(".{}.{seq}.tmp", std::process::id()));
+    let staged = PathBuf::from(staged_os);
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .share_mode(0);
+    let mut file = open_no_follow(&staged, &options).map_err(|source| inspect(&staged, source))?;
+    let outcome = crate::fs::set_private_file(&staged).and_then(|()| {
+        if crate::fs::is_shared_file_handle(&file)? {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "staged state file retained shared Windows ACL",
+            ));
+        }
+        file.write_all(content.as_bytes())?;
+        file.sync_all()
+    });
+    drop(file);
+    if let Err(source) = outcome {
+        drop(std::fs::remove_file(&staged));
+        return Err(inspect(&staged, source));
+    }
+    if let Err(source) = std::fs::rename(&staged, destination) {
+        drop(std::fs::remove_file(&staged));
+        return Err(inspect(destination, source));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn write_windows_identity(identity_path: &Path, pid: u32) -> Result<(), StateError> {
     let creation_time =
         match win_custody::Process::open(pid, win_custody::ProcessAccess::QueryLimited)
             .and_then(|process| process.creation_time())
@@ -195,33 +234,7 @@ fn write_windows_identity(identity_path: &Path, pid: u32) -> Result<(), StateErr
         }
         return Ok(());
     };
-    if let Err(source) = std::fs::remove_file(identity_path)
-        && source.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(inspect(identity_path, source));
-    }
-    let mut options = OpenOptions::new();
-    options
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .share_mode(0);
-    let mut file =
-        open_no_follow(identity_path, &options).map_err(|source| inspect(identity_path, source))?;
-    crate::fs::set_private_file(identity_path).map_err(|source| inspect(identity_path, source))?;
-    if crate::fs::is_shared_file_handle(&file).map_err(|source| inspect(identity_path, source))? {
-        return Err(inspect(
-            identity_path,
-            std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "node identity file retained shared Windows ACL",
-            ),
-        ));
-    }
-    writeln!(file, "{pid} {created}").map_err(|source| inspect(identity_path, source))?;
-    file.sync_all()
-        .map_err(|source| inspect(identity_path, source))?;
-    Ok(())
+    write_windows_private_staged(identity_path, &format!("{pid} {created}\n"))
 }
 
 #[cfg(windows)]
@@ -448,6 +461,7 @@ fn open_locked(path: &Path) -> Result<File, StateError> {
     }
 }
 
+#[cfg(not(windows))]
 fn rewrite(file: &mut File, path: &Path, pid: u32) -> Result<(), StateError> {
     let text = read_text(file, path)?;
     match owner_state(path, &text)? {
