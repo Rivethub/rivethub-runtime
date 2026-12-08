@@ -317,7 +317,9 @@ mod tests {
 
     use wire::plugin::manifest::Permission;
 
-    use super::{Folders, Request, Support, policy, refusal, resolve};
+    use super::{Folders, Support, policy, refusal};
+    #[cfg(unix)]
+    use super::{Request, resolve};
 
     fn folders(install: &Path) -> Folders {
         Folders {
@@ -342,6 +344,7 @@ mod tests {
         assert!(!read("/bin/sh").contains(&PathBuf::from("/")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_program_path_must_stay_in_the_install_folder() {
         let root = tempfile::tempdir().unwrap();

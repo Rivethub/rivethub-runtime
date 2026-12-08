@@ -75,6 +75,7 @@ fn call_method(
     runtime.block_on(common::answer(router, request))
 }
 
+#[cfg(unix)]
 #[test]
 fn symlink_and_sibling_prefix_stay_inside_the_static_root() {
     let scratch = tempfile::tempdir().expect("temp");
@@ -153,9 +154,7 @@ fn the_same_router_picks_up_managed_activation_and_prefers_explicit_static_dir()
         std::fs::create_dir_all(&bundle).expect("bundle");
         std::fs::write(bundle.join("index.html"), contents).expect("index");
         std::fs::write(bundle.join("app.js"), contents).expect("asset");
-        let next = web.join("next");
-        std::os::unix::fs::symlink(version, &next).expect("link");
-        std::fs::rename(next, &current).expect("activate");
+        gateway::write_managed_web_version(scratch.path(), version).expect("activate");
         for target in ["/", "/app.js", "/sessions"] {
             let page = call(router.clone(), target).expect("managed");
             assert_eq!(

@@ -1,8 +1,11 @@
 use std::fs::OpenOptions;
 use std::io::Read as _;
 use std::io::Write as _;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt as _;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -17,7 +20,9 @@ use subtle::ConstantTimeEq as _;
 pub const FILE_NAME: &str = "local-owner.token";
 const TOKEN_BYTES: usize = 32;
 const READ_CAP: u64 = 256;
+#[cfg(unix)]
 const OWNER_ONLY: u32 = 0o600;
+#[cfg(unix)]
 const SHARED_BITS: u32 = 0o077;
 
 #[derive(Debug, thiserror::Error)]
@@ -97,8 +102,27 @@ fn io(path: &Path, source: std::io::Error) -> TokenError {
 }
 
 fn read_file(path: &Path) -> Result<Option<OwnerToken>, TokenError> {
+    #[cfg(not(unix))]
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(io(
+                    path,
+                    std::io::Error::other("refusing to follow symlink for local owner token"),
+                ));
+            }
+            if !meta.is_file() {
+                return Err(TokenError::NotRegular {
+                    path: path.to_path_buf(),
+                });
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io(path, error)),
+    }
     let mut options = OpenOptions::new();
     options.read(true);
+    #[cfg(unix)]
     options.custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK).bits());
     let file = match options.open(path) {
         Ok(file) => file,
@@ -111,12 +135,15 @@ fn read_file(path: &Path) -> Result<Option<OwnerToken>, TokenError> {
             path: path.to_path_buf(),
         });
     }
-    let mode = metadata.permissions().mode() & 0o777;
-    if mode & SHARED_BITS != 0 {
-        return Err(TokenError::Shared {
-            path: path.to_path_buf(),
-            mode,
-        });
+    #[cfg(unix)]
+    {
+        let mode = metadata.permissions().mode() & 0o777;
+        if mode & SHARED_BITS != 0 {
+            return Err(TokenError::Shared {
+                path: path.to_path_buf(),
+                mode,
+            });
+        }
     }
     let mut text = String::new();
     file.take(READ_CAP)
@@ -131,11 +158,13 @@ fn write_temp(path: &Path, token: &OwnerToken) -> Result<PathBuf, TokenError> {
     let temp = path.with_extension(format!("{}.tmp", hex::encode(suffix)));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
+    #[cfg(unix)]
     options.mode(OWNER_ONLY);
     let mut file = options.open(&temp).map_err(|error| io(&temp, error))?;
     let written = file
         .write_all(token.expose().as_bytes())
         .and_then(|()| file.sync_all());
+    drop(file);
     match written {
         Ok(()) => Ok(temp),
         Err(error) => {
@@ -149,11 +178,11 @@ fn create_parent(path: &Path) -> Result<(), TokenError> {
     let Some(parent) = path.parent() else {
         return Ok(());
     };
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .map_err(|error| io(parent, error))
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(parent).map_err(|error| io(parent, error))
 }
 
 fn create_exclusive(path: &Path) -> Result<OwnerToken, TokenError> {

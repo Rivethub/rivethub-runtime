@@ -1,9 +1,12 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 use nix::sys::signal::{Signal, killpg};
+#[cfg(unix)]
 use nix::unistd::Pid;
 use tokio::process::{Child, Command};
 use wire::plugin::PluginId;
@@ -11,6 +14,7 @@ use wire::plugin::manifest::{Permission, PluginRun};
 
 use super::sandbox::{self, Confinement};
 
+#[cfg(unix)]
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
@@ -48,7 +52,7 @@ pub(super) fn plan(
     contract: &Contract<'_>,
 ) -> Option<LaunchPlan> {
     let (first, args) = run.command.split_first()?;
-    let program = if first.contains('/') {
+    let program = if first.contains(['/', '\\']) {
         directory.join(first)
     } else {
         PathBuf::from(first)
@@ -83,7 +87,7 @@ pub(super) fn plan(
     let search = env
         .iter()
         .rev()
-        .find(|(name, _)| name == "PATH")
+        .find(|(name, _)| is_path_var(name))
         .map(|(_, value)| value.clone());
     let sandbox = contract.confine.map(|permissions| sandbox::Request {
         permissions: permissions.to_vec(),
@@ -106,6 +110,17 @@ pub(super) fn plan(
     })
 }
 
+#[cfg(windows)]
+fn is_path_var(name: &OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|key| key.eq_ignore_ascii_case("PATH"))
+}
+
+#[cfg(not(windows))]
+fn is_path_var(name: &OsStr) -> bool {
+    name == "PATH"
+}
+
 fn pair(name: &str, value: &str) -> (OsString, OsString) {
     (OsString::from(name), OsString::from(value))
 }
@@ -120,8 +135,9 @@ pub(super) async fn spawn(plan: &LaunchPlan) -> Result<Launched, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
         .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
     let Some(request) = plan.sandbox.clone() else {
         return command
             .spawn()
@@ -159,6 +175,7 @@ pub(super) async fn spawn(plan: &LaunchPlan) -> Result<Launched, String> {
         .map_err(|error| format!("launch thread: {error}"))?
 }
 
+#[cfg(unix)]
 pub(super) async fn terminate(child: &mut Child) -> std::io::Result<std::process::ExitStatus> {
     let group = child.id().map(|pid| Pid::from_raw(pid.cast_signed()));
     if let Some(group) = group {
@@ -176,6 +193,15 @@ pub(super) async fn terminate(child: &mut Child) -> std::io::Result<std::process
     }
 }
 
+#[cfg(not(unix))]
+pub(super) async fn terminate(child: &mut Child) -> std::io::Result<std::process::ExitStatus> {
+    if let Err(error) = child.kill().await {
+        tracing::debug!(%error, "plug-in process already gone");
+    }
+    child.wait().await
+}
+
+#[cfg(unix)]
 fn signal_group(group: Pid, signal: Signal) {
     if let Err(error) = killpg(group, signal) {
         tracing::debug!(%error, "plug-in process group already gone");

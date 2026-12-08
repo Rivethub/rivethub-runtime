@@ -179,12 +179,17 @@ fn settings_come_from_the_config_gateway_section() {
     assert_eq!(settings.allowed_hosts, vec!["gateway.example.test"]);
 }
 
+#[cfg(unix)]
+const GOLDEN_HOME: &str = "/tmp/golden/home";
+#[cfg(not(unix))]
+const GOLDEN_HOME: &str = r"C:\tmp\golden\home";
+
 #[test]
 fn surface_paths_follow_the_environment_then_the_gateway_section() {
     let document = "gateway:\n  static_dir: /yaml/static\n  root_redirect: /yaml\n  devices:\n    enabled: true\n";
     let config: config::Config = serde_yaml_ng::from_str(document).expect("config");
     let legacy = config::Environment::from_vars([
-        ("HOME", "/tmp/golden/home"),
+        ("HOME", GOLDEN_HOME),
         ("RIVETOS_SHARED_DIR", "/tmp/golden/shared"),
         ("RIVETOS_DEN_STATE_DIR", "/tmp/golden/state"),
         ("RIVETOS_DEN_STATIC_DIR", "/tmp/golden/static"),
@@ -209,7 +214,7 @@ fn surface_paths_follow_the_environment_then_the_gateway_section() {
 fn surface_paths_default_when_the_environment_is_unset() {
     let document = "gateway:\n  static_dir: /yaml/static\n  root_redirect: /yaml\n  devices:\n    enabled: true\n";
     let config: config::Config = serde_yaml_ng::from_str(document).expect("config");
-    let bare = config::Environment::from_vars([("HOME", "/tmp/golden/home")]);
+    let bare = config::Environment::from_vars([("HOME", GOLDEN_HOME)]);
     let settings = gateway::Settings::from_config_in(
         &config,
         &bare,
@@ -224,7 +229,7 @@ fn surface_paths_default_when_the_environment_is_unset() {
     assert_eq!(settings.root_redirect.as_deref(), Some("/yaml"));
     assert_eq!(
         settings.state_dir,
-        PathBuf::from("/tmp/golden/home/.rivethub")
+        PathBuf::from(GOLDEN_HOME).join(".rivethub")
     );
 }
 
@@ -248,7 +253,7 @@ fn hub_probes_trust_the_shared_rivet_ca_unless_the_environment_names_one() {
     };
 
     let fallback = settings(vec![
-        ("HOME", "/tmp/golden/home"),
+        ("HOME", GOLDEN_HOME),
         ("RIVETHUB_SHARED_DIR", shared_text),
     ]);
     assert_eq!(
@@ -267,14 +272,14 @@ fn hub_probes_trust_the_shared_rivet_ca_unless_the_environment_names_one() {
     std::fs::write(&named, b"pem").expect("named chain");
     let named_text = named.to_str().expect("utf-8 path");
     let chosen = settings(vec![
-        ("HOME", "/tmp/golden/home"),
+        ("HOME", GOLDEN_HOME),
         ("RIVETHUB_SHARED_DIR", shared_text),
         ("RIVET_CA_CHAIN", named_text),
     ]);
     assert_eq!(chosen.private_ca.as_deref(), Some(named.as_path()));
 
     let missing = settings(vec![
-        ("HOME", "/tmp/golden/home"),
+        ("HOME", GOLDEN_HOME),
         ("RIVETHUB_SHARED_DIR", "/tmp/golden/no-such-shared"),
     ]);
     assert_eq!(missing.private_ca, None);

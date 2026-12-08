@@ -1,5 +1,7 @@
 use jiff::Timestamp;
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt as _;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -84,17 +86,11 @@ async fn run_once(host: &Arc<PluginHost>, plugin: &PluginId, stop: &Cancellation
     );
     pump(host, plugin, child.stdout.take(), PluginLogStream::Stdout);
     pump(host, plugin, child.stderr.take(), PluginLogStream::Stderr);
-    let client = match reqwest::Client::builder()
-        .unix_socket(prepared.socket.clone())
-        .build()
-    {
+    let client = match socket_client(&prepared.socket) {
         Ok(client) => client,
-        Err(error) => {
+        Err(reason) => {
             stop_child(host, plugin, &mut child).await;
-            return Ended::Failed {
-                exit: None,
-                reason: format!("socket client: {error}"),
-            };
+            return Ended::Failed { exit: None, reason };
         }
     };
     match ready(&client, &mut child, prepared.ready_within, stop).await {
@@ -189,12 +185,25 @@ async fn stop_child(host: &PluginHost, plugin: &PluginId, child: &mut Child) -> 
     }
 }
 
+#[cfg(unix)]
+fn socket_client(socket: &Path) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .unix_socket(socket.to_path_buf())
+        .build()
+        .map_err(|error| format!("socket client: {error}"))
+}
+
+#[cfg(not(unix))]
+fn socket_client(_socket: &Path) -> Result<reqwest::Client, String> {
+    Err("plug-ins are not supported on Windows".to_owned())
+}
+
 fn exit_of(status: std::io::Result<std::process::ExitStatus>) -> PluginExit {
     match status {
         Ok(status) => PluginExit {
             at: Timestamp::now(),
             code: status.code(),
-            signal: status.signal().map(signal_name),
+            signal: exit_signal(status),
         },
         Err(error) => {
             tracing::warn!(%error, "plug-in exit status unreadable");
@@ -207,6 +216,17 @@ fn exit_of(status: std::io::Result<std::process::ExitStatus>) -> PluginExit {
     }
 }
 
+#[cfg(unix)]
+fn exit_signal(status: std::process::ExitStatus) -> Option<String> {
+    status.signal().map(signal_name)
+}
+
+#[cfg(not(unix))]
+const fn exit_signal(_status: std::process::ExitStatus) -> Option<String> {
+    None
+}
+
+#[cfg(unix)]
 fn signal_name(raw: i32) -> String {
     match nix::sys::signal::Signal::try_from(raw) {
         Ok(signal) => signal.as_str().to_owned(),

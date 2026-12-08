@@ -33,7 +33,10 @@ const HOSTNAME: &str = "gold-host";
 const NODE: &str = "golden-node";
 
 pub(crate) fn settings() -> Settings {
+    #[cfg(unix)]
     let scratch = std::path::PathBuf::from("/tmp/rr-gateway-unused-agents");
+    #[cfg(not(unix))]
+    let scratch = std::path::PathBuf::from(r"C:\tmp\rr-gateway-unused-agents");
     Settings {
         hostname: HOSTNAME.to_string(),
         node: NODE.to_string(),

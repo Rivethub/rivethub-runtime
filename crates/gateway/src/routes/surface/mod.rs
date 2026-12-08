@@ -56,8 +56,8 @@ async fn static_root(gateway: &Gateway) -> Option<PathBuf> {
     if let Some(root) = &gateway.settings().static_dir {
         return Some(root.clone());
     }
-    let link = crate::managed_web_link(&gateway.settings().state_dir);
-    match managed_root(link).await {
+    let state_dir = gateway.settings().state_dir.clone();
+    match managed_root(state_dir).await {
         Ok(root) => root,
         Err(error) => {
             tracing::warn!(%error, "could not read the managed web bundle");
@@ -66,17 +66,10 @@ async fn static_root(gateway: &Gateway) -> Option<PathBuf> {
     }
 }
 
-async fn managed_root(link: PathBuf) -> std::io::Result<Option<PathBuf>> {
-    let root = match tokio::fs::canonicalize(link).await {
-        Ok(root) => root,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    match tokio::fs::metadata(root.join("index.html")).await {
-        Ok(metadata) => Ok(metadata.is_file().then_some(root)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+async fn managed_root(state_dir: PathBuf) -> std::io::Result<Option<PathBuf>> {
+    tokio::task::spawn_blocking(move || crate::resolve_managed_web_root(&state_dir))
+        .await
+        .map_err(std::io::Error::other)?
 }
 
 fn no_app_page(method: &Method) -> Response {

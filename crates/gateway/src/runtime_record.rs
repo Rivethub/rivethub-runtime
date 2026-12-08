@@ -1,8 +1,6 @@
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use nix::errno::Errno;
-use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 
 pub const FILE_NAME: &str = "gateway.json";
@@ -93,13 +91,7 @@ fn read_file(path: &Path) -> Option<RuntimeRecord> {
 }
 
 fn alive(pid: u32) -> bool {
-    pid != 0
-        && i32::try_from(pid).is_ok_and(|raw| {
-            matches!(
-                nix::sys::signal::kill(Pid::from_raw(raw), None),
-                Ok(()) | Err(Errno::EPERM)
-            )
-        })
+    config::process_alive(pid)
 }
 
 #[cfg(test)]

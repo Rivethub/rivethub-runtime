@@ -45,7 +45,8 @@ use crate::auth::DenialLog;
 pub use crate::login::AuthPolicy;
 pub use crate::models::ModelAssignment;
 pub use crate::settings::{
-    REQUEST_DEADLINE, Settings, SettingsError, explicit_static_dir, managed_web_link, state_dir,
+    REQUEST_DEADLINE, Settings, SettingsError, explicit_static_dir, managed_web_link,
+    read_managed_web_version, resolve_managed_web_root, state_dir, write_managed_web_version,
 };
 pub use crate::store_ports::StorePorts;
 pub use crate::tls_resolve::private_ca;

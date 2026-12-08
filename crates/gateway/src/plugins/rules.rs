@@ -1,4 +1,6 @@
-use kernel::plugins::{ApprovalError, EventKind, Permission};
+#[cfg(unix)]
+use kernel::plugins::ApprovalError;
+use kernel::plugins::{EventKind, Permission};
 use wire::plugin::manifest::{Permission as PermissionBody, PluginEventKind, PluginManifest};
 use wire::plugin::process::PluginEvent;
 
@@ -22,6 +24,7 @@ pub(super) fn narrowed(
     ))
 }
 
+#[cfg(unix)]
 pub(super) fn approve(
     requested: &[PermissionBody],
     granted: &[PermissionBody],

@@ -892,15 +892,18 @@ async fn non_age_and_oversize_refused_without_files() -> Outcome {
         node.files()?,
         vec![format!("{id}.age"), format!("{id}.json")]
     );
-    let mode = |name: &str| -> Result<u32, Failure> {
-        use std::os::unix::fs::PermissionsExt as _;
-        Ok(std::fs::metadata(node.root.join(name))?
-            .permissions()
-            .mode()
-            & 0o777)
-    };
-    assert_eq!(mode(&format!("{id}.age"))?, 0o600);
-    assert_eq!(mode(&format!("{id}.json"))?, 0o600);
+    #[cfg(unix)]
+    {
+        let mode = |name: &str| -> Result<u32, Failure> {
+            use std::os::unix::fs::PermissionsExt as _;
+            Ok(std::fs::metadata(node.root.join(name))?
+                .permissions()
+                .mode()
+                & 0o777)
+        };
+        assert_eq!(mode(&format!("{id}.age"))?, 0o600);
+        assert_eq!(mode(&format!("{id}.json"))?, 0o600);
+    }
     node.stop().await
 }
 

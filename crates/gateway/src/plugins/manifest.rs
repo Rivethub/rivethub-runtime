@@ -30,9 +30,14 @@ fn check_program(program: Option<&String>) -> Result<(), ManifestProblem> {
     };
     let path = std::path::Path::new(program);
     if path.is_absolute()
-        || path
-            .components()
-            .any(|part| matches!(part, std::path::Component::ParentDir))
+        || path.components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+                    | std::path::Component::ParentDir
+            )
+        })
     {
         return Err(problem(
             "run.command[0]".into(),

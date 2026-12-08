@@ -2,6 +2,7 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use std::collections::HashSet;
 use std::io::{ErrorKind, Seek as _};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -152,8 +153,17 @@ fn remove(path: &Path, op: &'static str) {
     }
 }
 
+#[cfg(unix)]
 fn nofollow() -> i32 {
     nix::fcntl::OFlag::O_NOFOLLOW.bits()
+}
+
+fn private_create_options() -> tokio::fs::OpenOptions {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600).custom_flags(nofollow());
+    options
 }
 
 fn digest(file: &mut std::fs::File) -> std::io::Result<(u64, String)> {
@@ -190,13 +200,16 @@ fn check_root(root: &Path) -> Result<(), OpenError> {
             "must be a real directory, not a symlink or a file",
         ));
     }
-    if meta.uid() != nix::unistd::geteuid().as_raw() {
-        return Err(unsafe_root("must be owned by the user rh runs as"));
-    }
-    if meta.mode() & 0o077 != 0 {
-        return Err(unsafe_root(
-            "must give no access to group or others (mode 0700)",
-        ));
+    #[cfg(unix)]
+    {
+        if meta.uid() != nix::unistd::geteuid().as_raw() {
+            return Err(unsafe_root("must be owned by the user rh runs as"));
+        }
+        if meta.mode() & 0o077 != 0 {
+            return Err(unsafe_root(
+                "must give no access to group or others (mode 0700)",
+            ));
+        }
     }
     Ok(())
 }
@@ -218,11 +231,11 @@ impl Store {
             path: root.clone(),
             source,
         };
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(root)
-            .map_err(failed)?;
+        let mut dir = std::fs::DirBuilder::new();
+        dir.recursive(true);
+        #[cfg(unix)]
+        dir.mode(0o700);
+        dir.create(root).map_err(failed)?;
         check_root(root)?;
         let store = Self {
             root: root.clone(),
@@ -253,13 +266,22 @@ impl Store {
     }
 
     pub(crate) fn lock(&self) -> std::io::Result<std::fs::File> {
-        let flags = nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_DIRECTORY;
-        let root = std::fs::OpenOptions::new()
+        #[cfg(unix)]
+        let held = {
+            let flags = nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_DIRECTORY;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(flags.bits())
+                .open(&self.root)?
+        };
+        #[cfg(not(unix))]
+        let held = std::fs::OpenOptions::new()
+            .create(true)
             .read(true)
-            .custom_flags(flags.bits())
-            .open(&self.root)?;
-        root.lock()?;
-        Ok(root)
+            .write(true)
+            .open(self.root.with_extension("lock"))?;
+        held.lock()?;
+        Ok(held)
     }
 
     fn recover(&self) -> std::io::Result<()> {
@@ -345,11 +367,7 @@ impl Store {
         S: Stream<Item = Result<Bytes, axum::Error>> + Unpin,
     {
         let id = reservation.id.clone();
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(nofollow())
+        let mut file = private_create_options()
             .open(self.path(&id, Part::Body))
             .await?;
         let mut hasher = Sha256::new();
@@ -389,11 +407,7 @@ impl Store {
             expires_at,
         };
         let text = serde_json::to_vec(&record).map_err(std::io::Error::other)?;
-        let mut draft = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(nofollow())
+        let mut draft = private_create_options()
             .open(self.path(&id, Part::RecordDraft))
             .await?;
         draft.write_all(&text).await?;
@@ -404,7 +418,10 @@ impl Store {
             self.path(&id, Part::Record),
         )
         .await?;
-        tokio::fs::File::open(&self.root).await?.sync_all().await?;
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || config::fs::sync_dir(&root))
+            .await
+            .map_err(std::io::Error::other)??;
         let mut index = self.index.lock();
         index.reserved.remove(&id);
         index.live.insert(
@@ -454,7 +471,7 @@ impl Store {
     }
 
     fn sync_root(&self) -> std::io::Result<()> {
-        std::fs::File::open(&self.root)?.sync_all()
+        config::fs::sync_dir(&self.root)
     }
 
     fn put_back(&self, id: &DropId) {
@@ -495,10 +512,11 @@ impl Store {
                 return Claim::Failed;
             }
         }
-        let opened = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(nofollow())
-            .open(self.path(id, Part::Sending));
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true);
+        #[cfg(unix)]
+        open.custom_flags(nofollow());
+        let opened = open.open(self.path(id, Part::Sending));
         let mut file = match opened {
             Ok(file) => file,
             Err(error) => {

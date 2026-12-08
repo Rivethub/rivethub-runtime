@@ -34,8 +34,141 @@ pub fn state_dir(env: &config::Environment) -> Result<PathBuf, config::ConfigErr
     ))
 }
 
+#[must_use]
 pub fn managed_web_link(state_dir: &Path) -> PathBuf {
-    state_dir.join("web/current")
+    state_dir.join("web").join("current")
+}
+
+fn validate_managed_web_version(raw: &str) -> std::io::Result<String> {
+    if raw.is_empty() || raw.contains(['/', '\\', '\0']) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "managed web version must be a single path segment",
+        ));
+    }
+    let mut components = Path::new(raw).components();
+    match components.next() {
+        Some(std::path::Component::Normal(part))
+            if components.next().is_none() && part == std::ffi::OsStr::new(raw) =>
+        {
+            Ok(raw.to_owned())
+        }
+        Some(_) | None => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "managed web version must be a single path segment",
+        )),
+    }
+}
+
+#[cfg(unix)]
+pub fn read_managed_web_version(state_dir: &Path) -> std::io::Result<Option<String>> {
+    let target = match std::fs::read_link(managed_web_link(state_dir)) {
+        Ok(target) => target,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let text = target.to_str().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "managed web version is not valid UTF-8",
+        )
+    })?;
+    validate_managed_web_version(text).map(Some)
+}
+
+#[cfg(not(unix))]
+pub fn read_managed_web_version(state_dir: &Path) -> std::io::Result<Option<String>> {
+    let text = match std::fs::read_to_string(managed_web_link(state_dir)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    validate_managed_web_version(text.trim()).map(Some)
+}
+
+#[cfg(unix)]
+pub fn write_managed_web_version(state_dir: &Path, version: &str) -> std::io::Result<()> {
+    let version = validate_managed_web_version(version)?;
+    let link = managed_web_link(state_dir);
+    let Some(web_dir) = link.parent() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "managed web link has no parent directory",
+        ));
+    };
+    std::fs::create_dir_all(web_dir)?;
+    let temp = web_dir.join(format!(".current.{}.tmp", uuid::Uuid::new_v4().simple()));
+    std::os::unix::fs::symlink(&version, &temp)?;
+    if let Err(error) = std::fs::rename(&temp, &link) {
+        drop(std::fs::remove_file(&temp));
+        return Err(error);
+    }
+    config::fs::sync_dir(web_dir)
+}
+
+#[cfg(not(unix))]
+pub fn write_managed_web_version(state_dir: &Path, version: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let version = validate_managed_web_version(version)?;
+    let link = managed_web_link(state_dir);
+    let Some(web_dir) = link.parent() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "managed web link has no parent directory",
+        ));
+    };
+    std::fs::create_dir_all(web_dir)?;
+    let temp = web_dir.join(format!(".current.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let written = file
+        .write_all(version.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written {
+        drop(std::fs::remove_file(&temp));
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&temp, &link) {
+        drop(std::fs::remove_file(&temp));
+        return Err(error);
+    }
+    config::fs::sync_dir(web_dir)
+}
+
+#[cfg(unix)]
+pub fn resolve_managed_web_root(state_dir: &Path) -> std::io::Result<Option<PathBuf>> {
+    let root = match std::fs::canonicalize(managed_web_link(state_dir)) {
+        Ok(root) => root,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    managed_root_if_indexed(root)
+}
+
+#[cfg(not(unix))]
+pub fn resolve_managed_web_root(state_dir: &Path) -> std::io::Result<Option<PathBuf>> {
+    let Some(version) = read_managed_web_version(state_dir)? else {
+        return Ok(None);
+    };
+    let candidate = state_dir.join("web").join(version);
+    let root = match config::fs::canonical_path(&candidate) {
+        Ok(root) => root,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    managed_root_if_indexed(root)
+}
+
+fn managed_root_if_indexed(root: PathBuf) -> std::io::Result<Option<PathBuf>> {
+    match std::fs::metadata(root.join("index.html")) {
+        Ok(metadata) => Ok(metadata.is_file().then_some(root)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn explicit_static_dir(config: &config::Config, env: &config::Environment) -> Option<PathBuf> {
@@ -142,4 +275,60 @@ fn configured_text(env: &config::Environment, current: &str, legacy: &str) -> Op
 
 fn configured_path(env: &config::Environment, current: &str, legacy: &str) -> Option<PathBuf> {
     configured_text(env, current, legacy).map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::ErrorKind;
+
+    use super::{
+        managed_web_link, read_managed_web_version, resolve_managed_web_root,
+        write_managed_web_version,
+    };
+
+    #[test]
+    fn managed_web_version_roundtrips_and_validates_segments() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        assert_eq!(read_managed_web_version(dir.path())?, None);
+        assert_eq!(resolve_managed_web_root(dir.path())?, None);
+        assert_eq!(
+            managed_web_link(dir.path()),
+            dir.path().join("web").join("current")
+        );
+
+        for invalid in ["", ".", "..", "1.0/extra", "1.0\\extra", "/etc/passwd"] {
+            let error = write_managed_web_version(dir.path(), invalid)
+                .expect_err("invalid managed web version");
+            assert_eq!(error.kind(), ErrorKind::InvalidData, "{invalid}");
+        }
+
+        write_managed_web_version(dir.path(), "1.0.0")?;
+        assert_eq!(
+            read_managed_web_version(dir.path())?,
+            Some("1.0.0".to_owned())
+        );
+        assert_eq!(resolve_managed_web_root(dir.path())?, None);
+
+        let first = dir.path().join("web").join("1.0.0");
+        std::fs::create_dir_all(&first)?;
+        assert_eq!(resolve_managed_web_root(dir.path())?, None);
+        std::fs::write(first.join("index.html"), b"v1")?;
+        let first_canonical = config::fs::canonical_path(&first)?;
+        assert_eq!(resolve_managed_web_root(dir.path())?, Some(first_canonical));
+
+        let second = dir.path().join("web").join("2.0.0");
+        std::fs::create_dir_all(&second)?;
+        std::fs::write(second.join("index.html"), b"v2")?;
+        write_managed_web_version(dir.path(), "2.0.0")?;
+        assert_eq!(
+            read_managed_web_version(dir.path())?,
+            Some("2.0.0".to_owned())
+        );
+        let second_canonical = config::fs::canonical_path(&second)?;
+        assert_eq!(
+            resolve_managed_web_root(dir.path())?,
+            Some(second_canonical)
+        );
+        Ok(())
+    }
 }

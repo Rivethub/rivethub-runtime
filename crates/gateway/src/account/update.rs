@@ -79,6 +79,9 @@ pub enum CloudOs {
     #[serde(rename = "macos-aarch64")]
     #[strum(serialize = "macos-aarch64")]
     MacosArm,
+    #[serde(rename = "windows-x86_64")]
+    #[strum(serialize = "windows-x86_64")]
+    WindowsX86,
 }
 
 impl CloudOs {
@@ -89,6 +92,7 @@ impl CloudOs {
             ("linux", "aarch64") => Some(Self::LinuxArm),
             ("macos", "x86_64") => Some(Self::MacosX86),
             ("macos", "aarch64") => Some(Self::MacosArm),
+            ("windows", "x86_64") => Some(Self::WindowsX86),
             _ => None,
         }
     }
@@ -279,7 +283,18 @@ mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
 
-    use super::{AccountError, RELEASE_KEY_ID, ReleaseKeyring, TRUSTED_RELEASE_KEYS, UpdateKey};
+    use super::{
+        AccountError, CloudOs, RELEASE_KEY_ID, ReleaseKeyring, TRUSTED_RELEASE_KEYS, UpdateKey,
+    };
+
+    #[test]
+    fn cloud_os_includes_windows_x86_64() {
+        assert_eq!(CloudOs::WindowsX86.to_string(), "windows-x86_64");
+        let encoded = serde_json::to_string(&CloudOs::WindowsX86).expect("encode");
+        assert_eq!(encoded, "\"windows-x86_64\"");
+        let decoded: CloudOs = serde_json::from_str(&encoded).expect("decode");
+        assert_eq!(decoded, CloudOs::WindowsX86);
+    }
 
     #[test]
     fn trusted_keys_are_exactly_the_committed_pin_files() -> Result<(), Box<dyn std::error::Error>>

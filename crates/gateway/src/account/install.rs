@@ -1,5 +1,6 @@
 use jiff::civil::Date;
 use std::io::Write as _;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
@@ -65,10 +66,12 @@ impl AccountFiles {
 }
 
 pub(crate) fn private_folder(path: &Path) -> Result<(), AccountError> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(path)?;
+    config::fs::set_private_dir(path)?;
     Ok(())
 }
 
@@ -79,13 +82,15 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), AccountErro
     let mut staged = path.as_os_str().to_owned();
     staged.push(format!(".{}.tmp", Uuid::new_v4().simple()));
     let staged = PathBuf::from(staged);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&staged)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&staged)?;
     file.write_all(bytes)?;
     file.sync_all()?;
+    drop(file);
+    config::fs::set_private_file(&staged)?;
     std::fs::rename(&staged, path)?;
     Ok(())
 }
