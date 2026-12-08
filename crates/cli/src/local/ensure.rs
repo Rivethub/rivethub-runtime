@@ -1,4 +1,5 @@
 use std::fs::{DirBuilder, File, OpenOptions};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -6,9 +7,6 @@ use std::time::Duration;
 
 use config::model::GatewaySection;
 use config::{Config, Environment, Paths};
-use nix::errno::Errno;
-use nix::fcntl::{Flock, FlockArg};
-use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tokio::time::Instant;
@@ -43,7 +41,7 @@ pub(crate) struct Ready {
     outcome: Outcome,
     origin: String,
     port: u16,
-    pid: Option<i32>,
+    pid: Option<u32>,
     health: NodeIdentity,
     adopted: Option<String>,
 }
@@ -144,7 +142,7 @@ enum Summary<'a> {
 struct Running<'a> {
     origin: &'a str,
     port: u16,
-    pid: Option<i32>,
+    pid: Option<u32>,
     node: &'a str,
     version: Option<&'a str>,
 }
@@ -195,10 +193,7 @@ pub(crate) async fn ensure(
         });
     }
     #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
-    let pid = match process::read_pid(env).await {
-        Ok(pid) => pid.map(Pid::as_raw),
-        Err(_) => None,
-    };
+    let pid = process::read_pid(env).await.unwrap_or_default();
     Ok(Ok(Ready {
         outcome,
         origin: target.origin,
@@ -415,30 +410,36 @@ async fn wait_until(target: &Target, deadline: Instant) -> Result<Probe, Error> 
     }
 }
 
-fn lock(run: &Path) -> Result<Option<Flock<File>>, Error> {
-    DirBuilder::new().recursive(true).mode(0o700).create(run)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(run.join(LOCK_FILE))?;
-    match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-        Ok(held) => Ok(Some(held)),
-        Err((_, Errno::EWOULDBLOCK)) => Ok(None),
-        Err((_, error)) => Err(error.into()),
+fn lock(run: &Path) -> Result<Option<File>, Error> {
+    let mut dir = DirBuilder::new();
+    dir.recursive(true);
+    #[cfg(unix)]
+    dir.mode(0o700);
+    dir.create(run)?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let file = options.open(run.join(LOCK_FILE))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
     }
 }
 
 fn spawn(env: &Environment, request: Ensure, home: &Path, logs: &Path) -> Result<(), Error> {
     let executable = crate::service::executable()?;
-    DirBuilder::new().recursive(true).mode(0o700).create(logs)?;
-    let output = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(logs.join(LOG_FILE))?;
+    let mut dir = DirBuilder::new();
+    dir.recursive(true);
+    #[cfg(unix)]
+    dir.mode(0o700);
+    dir.create(logs)?;
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let output = options.open(logs.join(LOG_FILE))?;
     let mut command = tokio::process::Command::new(executable);
     command.arg("local");
     if let Some(port) = request.port {
@@ -456,8 +457,15 @@ fn spawn(env: &Environment, request: Ensure, home: &Path, logs: &Path) -> Result
         .current_dir(home)
         .stdin(Stdio::null())
         .stdout(output.try_clone()?)
-        .stderr(output)
-        .process_group(0)
-        .spawn()?;
+        .stderr(output);
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    {
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+    command.spawn()?;
     Ok(())
 }

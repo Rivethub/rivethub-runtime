@@ -58,6 +58,7 @@ pub(super) fn platform() -> Result<&'static str, UpdateError> {
         ("linux", "x86_64") => Ok("x86_64-unknown-linux-gnu"),
         ("linux", "aarch64") => Ok("aarch64-unknown-linux-gnu"),
         ("macos", "x86_64" | "aarch64") => Ok("universal-apple-darwin"),
+        ("windows", "x86_64") => Ok("x86_64-pc-windows-msvc"),
         _ => Err(UpdateError::Platform),
     }
 }
@@ -245,8 +246,8 @@ pub(super) fn unpack(archive: &[u8], directory: &Path) -> Result<(), UpdateError
     for entry in tar::Archive::new(flate2::read::GzDecoder::new(archive)).entries()? {
         let mut entry = entry?;
         let name = match entry.path()?.to_str() {
-            Some("rh") => "rh",
-            Some("rivethub-migrate") => "rivethub-migrate",
+            Some(name) if name == files::RH_BIN => files::RH_BIN,
+            Some(name) if name == files::MIGRATE_BIN => files::MIGRATE_BIN,
             _ => continue,
         };
         if !entry.header().entry_type().is_file() || unpacked.contains(&name) {
@@ -260,7 +261,7 @@ pub(super) fn unpack(archive: &[u8], directory: &Path) -> Result<(), UpdateError
         files::write_executable(&directory.join(name), &bytes)?;
         unpacked.push(name);
     }
-    for name in ["rh", "rivethub-migrate"] {
+    for name in [files::RH_BIN, files::MIGRATE_BIN] {
         if !unpacked.contains(&name) {
             return Err(UpdateError::Archive(name));
         }

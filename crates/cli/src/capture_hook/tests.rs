@@ -1,5 +1,6 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use wire::time::TimestampFormat as _;
 
@@ -8,6 +9,7 @@ use config::Environment;
 use tokio::io::AsyncReadExt as _;
 
 use crate::Exit;
+use crate::listener::LocalOwner;
 
 const CONFIG: &str = "runtime:\n  workspace: /home/user/work\n  default_agent: main\nagents:\n  main:\n    provider: p\nproviders:\n  p:\n    type: openai-compatible\n    base_url: http://127.0.0.1:1/v1\n    model: m\n    api_key: secret\n";
 const TOOL: &str = r#"{"session_id":"55555555-5555-5555-5555-555555555555","cwd":"/work/demo","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"},"tool_use_id":"toolu_1"}"#;
@@ -23,8 +25,11 @@ enum Reply {
 enum Token {
     Valid,
     Missing,
+    #[cfg(unix)]
     Symlink,
+    #[cfg(unix)]
     Shared,
+    #[cfg(unix)]
     Fifo,
 }
 
@@ -113,6 +118,7 @@ async fn a_capture_batch_is_delivered_or_kept_and_a_foreign_listener_sees_nothin
             }),
             needle: "not owned by this user",
         },
+        #[cfg(unix)]
         Row {
             name: "symlinked token",
             reply: Reply::Ok,
@@ -124,6 +130,7 @@ async fn a_capture_batch_is_delivered_or_kept_and_a_foreign_listener_sees_nothin
             }),
             needle: "local owner token",
         },
+        #[cfg(unix)]
         Row {
             name: "mode 0640 token",
             reply: Reply::Ok,
@@ -135,6 +142,7 @@ async fn a_capture_batch_is_delivered_or_kept_and_a_foreign_listener_sees_nothin
             }),
             needle: "readable by other users",
         },
+        #[cfg(unix)]
         Row {
             name: "fifo token",
             reply: Reply::Ok,
@@ -335,19 +343,25 @@ async fn a_capture_batch_is_delivered_or_kept_and_a_foreign_listener_sees_nothin
         std::fs::create_dir_all(&state).expect("state dir");
         let path = gateway::local_owner::token_path(&state);
         let secret = gateway::local_owner::OwnerToken::generate().expect("token");
-        let write = |mode| {
-            std::fs::write(&path, secret.expose()).expect("token file");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("chmod");
-        };
         match token_file {
-            Token::Valid => write(0o600),
-            Token::Shared => write(0o640),
+            Token::Valid => {
+                std::fs::write(&path, secret.expose()).expect("token file");
+                config::fs::set_private_file(&path).expect("chmod");
+            }
+            #[cfg(unix)]
+            Token::Shared => {
+                std::fs::write(&path, secret.expose()).expect("token file");
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640))
+                    .expect("chmod");
+            }
             Token::Missing => {}
+            #[cfg(unix)]
             Token::Symlink => {
                 let elsewhere = home.path().join("elsewhere");
                 std::fs::write(&elsewhere, secret.expose()).expect("target");
                 std::os::unix::fs::symlink(&elsewhere, &path).expect("symlink");
             }
+            #[cfg(unix)]
             Token::Fifo => {
                 nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRUSR).expect("fifo");
             }
@@ -378,9 +392,12 @@ async fn a_capture_batch_is_delivered_or_kept_and_a_foreign_listener_sees_nothin
             };
             std::fs::write(entry, bytes).expect("queued entry");
         }
-        let uid = nix::unistd::getuid().as_raw();
-        let uid = if foreign { uid.wrapping_add(1) } else { uid };
-        let report = super::hook_as(&env, TOOL, Timestamp::now(), uid).await;
+        let owner = if foreign {
+            LocalOwner::other()
+        } else {
+            LocalOwner::current()
+        };
+        let report = super::hook_as(&env, TOOL, Timestamp::now(), owner).await;
         if let Some(server) = server {
             server.abort();
         }

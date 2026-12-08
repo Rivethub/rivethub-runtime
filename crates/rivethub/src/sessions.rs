@@ -125,9 +125,17 @@ pub fn kit(
 pub(crate) fn share_dir(env: &Environment) -> Result<PathBuf, config::ConfigError> {
     let data = match env.text("XDG_DATA_HOME").filter(|text| !text.is_empty()) {
         Some(text) => PathBuf::from(text),
-        None => config::Paths::new(env)?.home().join(".local").join("share"),
+        None => default_data_home(env)?,
     };
     Ok(data.join(SHARE_DIR))
+}
+
+fn default_data_home(env: &Environment) -> Result<PathBuf, config::ConfigError> {
+    #[cfg(windows)]
+    if let Some(local) = env.text("LOCALAPPDATA").filter(|text| !text.is_empty()) {
+        return Ok(PathBuf::from(local));
+    }
+    Ok(config::Paths::new(env)?.home().join(".local").join("share"))
 }
 
 #[async_trait]

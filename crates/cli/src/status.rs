@@ -13,6 +13,7 @@ use wire::gateway::{CloudPolicy, HealthzResponse, HubPolicy};
 use x509_parser::extensions::GeneralName;
 
 use crate::gateway_target::{Locate, gateway_target, target_for};
+use crate::listener::LocalOwner;
 use crate::{Error, Report, configuration, process};
 
 #[derive(Debug, Deserialize)]
@@ -48,7 +49,7 @@ async fn health_report(env: &Environment) -> Report {
                 }
             };
             report.stderr = format!("{}Health unavailable: {error}\n", report.stderr);
-            let scope = crate::service::Scope::for_uid(nix::unistd::geteuid().as_raw());
+            let scope = crate::service::Scope::current();
             if let Some(hint) = scope.replaced_binary_hint(env).await {
                 report.stderr.push_str(&hint);
             }
@@ -72,9 +73,9 @@ async fn health(env: &Environment) -> Result<Report, Error> {
     let (_, loaded) = configuration::load(env).await?;
     let Endpoint { url, client } = endpoint(env, &loaded.config).await?;
     let mut health: Health = fetch(&client, url).await?;
-    let uid = nix::unistd::getuid().as_raw();
+    let owner = LocalOwner::current();
     let mut notices = configuration::notices(&loaded);
-    match detailed_health(env, &loaded.config, uid).await {
+    match detailed_health(env, &loaded.config, owner).await {
         Ok(Some(detailed)) => health = detailed,
         Ok(None) => {}
         Err(error) => {
@@ -115,19 +116,47 @@ async fn web_line(env: &Environment, config: &Config) -> String {
     if gateway::explicit_static_dir(config, env).is_some() {
         return "Web: explicit static_dir\n".to_owned();
     }
-    if let Ok(state) = gateway::state_dir(env) {
-        let current = gateway::managed_web_link(&state);
-        if let Ok(target) = tokio::fs::read_link(&current).await
-            && let Some(version) = target.to_str()
-            && semver::Version::parse(version).is_ok()
-            && tokio::fs::metadata(current.join("index.html"))
-                .await
-                .is_ok_and(|entry| entry.is_file())
-        {
-            return format!("Web: {version}\n");
+    let state = match gateway::state_dir(env) {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::debug!(%error, "state directory unavailable for web status");
+            return "Web: none\n".to_owned();
+        }
+    };
+    let found = match tokio::task::spawn_blocking(move || managed_web_version(&state)).await {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::debug!(%error, "web status lookup failed");
+            None
+        }
+    };
+    match found {
+        Some(version) => format!("Web: {version}\n"),
+        None => "Web: none\n".to_owned(),
+    }
+}
+
+fn managed_web_version(state: &Path) -> Option<String> {
+    let version = match gateway::read_managed_web_version(state) {
+        Ok(Some(version)) => version,
+        Ok(None) => return None,
+        Err(error) => {
+            tracing::debug!(%error, "managed web version unreadable");
+            return None;
+        }
+    };
+    if let Err(error) = semver::Version::parse(&version) {
+        tracing::debug!(%error, %version, "managed web version is not semver");
+        return None;
+    }
+    match gateway::resolve_managed_web_root(state) {
+        Ok(Some(_)) => Some(version),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::debug!(%error, "managed web root unreadable");
+            None
         }
     }
-    "Web: none\n".to_owned()
 }
 
 pub(crate) async fn probe(env: &Environment, config: &Config) -> Result<HealthzResponse, Error> {
@@ -148,13 +177,13 @@ async fn fetch(client: &reqwest::Client, url: url::Url) -> Result<Health, Error>
 async fn detailed_health(
     env: &Environment,
     config: &Config,
-    owner_uid: u32,
+    owner: LocalOwner,
 ) -> Result<Option<Health>, Error> {
     if gateway::local_owner::read_token(&gateway::state_dir(env)?)?.is_none() {
         return Ok(None);
     }
     let Endpoint { url, client } =
-        gateway_as(env, config, Duration::from_secs(3), Some(owner_uid)).await?;
+        gateway_as(env, config, Duration::from_secs(3), Some(owner)).await?;
     fetch(&client, url.join("healthz")?).await.map(Some)
 }
 
@@ -228,21 +257,21 @@ pub(crate) async fn gateway(
     config: &Config,
     timeout: Duration,
 ) -> Result<Endpoint, Error> {
-    gateway_as(env, config, timeout, Some(nix::unistd::getuid().as_raw())).await
+    gateway_as(env, config, timeout, Some(LocalOwner::current())).await
 }
 
 pub(crate) async fn gateway_as(
     env: &Environment,
     config: &Config,
     timeout: Duration,
-    owner_uid: Option<u32>,
+    owner: Option<LocalOwner>,
 ) -> Result<Endpoint, Error> {
     gateway_with(
         env,
         config,
         timeout,
         Redirects::Follow,
-        owner_uid,
+        owner,
         Locate::Discover,
     )
     .await
@@ -365,7 +394,7 @@ pub(crate) async fn gateway_with(
     config: &Config,
     timeout: Duration,
     redirects: Redirects,
-    owner_uid: Option<u32>,
+    owner: Option<LocalOwner>,
     locate: Locate,
 ) -> Result<Endpoint, Error> {
     let target = target_for(env, config, locate).await?;
@@ -378,16 +407,16 @@ pub(crate) async fn gateway_with(
         .redirect(policy)
         .timeout(timeout);
     let verified_tls = target.source.tls_cert.is_some() && target.ca.is_some();
-    let token = match owner_uid {
+    let token = match owner {
         Some(_) if target.sends_owner_token() => {
             gateway::local_owner::read_token(&gateway::state_dir(env)?)?
         }
         Some(_) | None => None,
     };
-    let builder = match (token, owner_uid) {
-        (Some(token), Some(uid)) => {
+    let builder = match (token, owner) {
+        (Some(token), Some(owner)) => {
             if !verified_tls {
-                crate::listener::require_ours(target.source.port, uid).await?;
+                crate::listener::require_ours(target.source.port, owner).await?;
             }
             builder.default_headers(owner_header(token.expose())?)
         }
@@ -479,8 +508,7 @@ fn served_name(cert: &Path, address: IpAddr) -> Result<Option<String>, Error> {
 }
 
 pub(crate) fn host_name() -> Result<String, Error> {
-    let raw = nix::unistd::gethostname().map_err(|_| Error::HostName)?;
-    let text = raw.into_string().map_err(|_| Error::HostName)?;
+    let text = config::host_name().map_err(|_| Error::HostName)?;
     let trimmed = text.trim();
     if trimmed.is_empty() {
         Ok(String::new())
@@ -491,16 +519,15 @@ pub(crate) fn host_name() -> Result<String, Error> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use config::Environment;
 
     use super::gateway_as;
+    use crate::listener::LocalOwner;
 
     const CONFIG: &str = "runtime:\n  workspace: /home/user/work\n  default_agent: main\nagents:\n  main:\n    provider: p\nproviders:\n  p:\n    type: openai-compatible\n    base_url: http://127.0.0.1:1/v1\n    model: m\n    api_key: secret\n";
 
     async fn squatted(
-        owner_uid: u32,
+        owner: LocalOwner,
     ) -> (Result<super::Endpoint, crate::Error>, Vec<Option<String>>) {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
@@ -528,7 +555,7 @@ mod tests {
         let token = gateway::local_owner::OwnerToken::generate().expect("token");
         let path = gateway::local_owner::token_path(&state);
         std::fs::write(&path, token.expose()).expect("token file");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        config::fs::set_private_file(&path).expect("chmod");
         std::fs::write(
             home.path().join(".rivethub/config.yaml"),
             format!("{CONFIG}gateway:\n  host: 127.0.0.1\n  port: {port}\n"),
@@ -539,16 +566,16 @@ mod tests {
             &env,
             &loaded.config,
             std::time::Duration::from_secs(3),
-            Some(owner_uid),
+            Some(owner),
         )
         .await;
         if let Ok(endpoint) = &built {
             endpoint.client.get(endpoint.url.clone()).send().await.ok();
         }
-        let detailed = super::detailed_health(&env, &loaded.config, owner_uid).await;
+        let detailed = super::detailed_health(&env, &loaded.config, owner).await;
         assert_eq!(
             matches!(detailed, Err(crate::Error::ListenerNotOurs { .. })),
-            owner_uid != nix::unistd::getuid().as_raw()
+            !owner.is_current()
         );
         server.abort();
         let seen = seen.lock().clone();
@@ -588,15 +615,14 @@ mod tests {
 
     #[tokio::test]
     async fn the_token_goes_only_to_a_listener_of_the_current_user() {
-        let uid = nix::unistd::getuid().as_raw();
-        let (refused, seen) = squatted(uid.wrapping_add(1)).await;
+        let (refused, seen) = squatted(LocalOwner::other()).await;
         assert!(
             matches!(refused, Err(crate::Error::ListenerNotOurs { .. })),
             "{:?}",
             refused.err()
         );
         assert!(seen.is_empty(), "nothing was sent: {seen:?}");
-        let (accepted, seen) = squatted(uid).await;
+        let (accepted, seen) = squatted(LocalOwner::current()).await;
         assert!(accepted.is_ok());
         assert!(
             matches!(seen.as_slice(), [Some(first), Some(second)] if first.starts_with("Bearer ") && first == second),

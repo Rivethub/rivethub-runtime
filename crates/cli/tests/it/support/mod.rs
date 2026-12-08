@@ -27,12 +27,11 @@ pub(crate) fn local_owner(
 }
 
 pub(crate) fn install_owner_token(env: &Environment, token: &gateway::local_owner::OwnerToken) {
-    use std::os::unix::fs::PermissionsExt as _;
     let state = gateway::state_dir(env).expect("state directory");
     std::fs::create_dir_all(&state).expect("state directory");
     let path = gateway::local_owner::token_path(&state);
     std::fs::write(&path, token.expose()).expect("owner token");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    config::fs::set_private_file(&path).expect("chmod");
 }
 
 pub(crate) fn config(home: &TempDir, extra: &str) {

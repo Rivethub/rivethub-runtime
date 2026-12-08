@@ -76,9 +76,9 @@ async fn rotate(env: &Environment) -> Result<Report, Error> {
 
 async fn remove_unowned(env: &Environment) -> Result<Report, Error> {
     if let Some(pid) = process::read_pid(env).await?
-        && nix::sys::signal::kill(pid, None).is_ok()
+        && config::process_alive(pid)
     {
-        return Err(Error::AuthRotateUnreachable { pid: pid.as_raw() });
+        return Err(Error::AuthRotateUnreachable { pid });
     }
     let path = gateway::local_owner::token_path(&gateway::state_dir(env)?);
     match std::fs::remove_file(&path) {

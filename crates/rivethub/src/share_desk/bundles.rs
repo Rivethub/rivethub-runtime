@@ -2,10 +2,14 @@ use jiff::Timestamp;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::Read as _;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(not(unix))]
+use std::time::SystemTime;
 
 use capture::bundle::Sealed;
 use capture::sanitize::LocalKey;
@@ -34,20 +38,46 @@ const SIDECAR_BYTES: usize = 16 << 20;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BundleFile {
     path: PathBuf,
+    #[cfg(unix)]
     device: u64,
+    #[cfg(unix)]
     inode: u64,
     bytes: u64,
+    #[cfg(unix)]
     modified: (i64, i64),
+    #[cfg(not(unix))]
+    modified: Option<SystemTime>,
+    #[cfg(not(unix))]
+    created: Option<SystemTime>,
 }
 
 impl BundleFile {
     fn of(path: PathBuf, metadata: &std::fs::Metadata) -> Self {
         Self {
             path,
+            #[cfg(unix)]
             device: metadata.dev(),
+            #[cfg(unix)]
             inode: metadata.ino(),
             bytes: metadata.len(),
+            #[cfg(unix)]
             modified: (metadata.mtime(), metadata.mtime_nsec()),
+            #[cfg(not(unix))]
+            modified: match metadata.modified() {
+                Ok(time) => Some(time),
+                Err(error) => {
+                    tracing::debug!(%error, "bundle modified time unavailable");
+                    None
+                }
+            },
+            #[cfg(not(unix))]
+            created: match metadata.created() {
+                Ok(time) => Some(time),
+                Err(error) => {
+                    tracing::debug!(%error, "bundle created time unavailable");
+                    None
+                }
+            },
         }
     }
 
@@ -102,19 +132,24 @@ struct Ready {
 }
 
 fn regular(path: &Path, cap: usize) -> Result<(std::fs::File, std::fs::Metadata), Unready> {
-    let opened = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK).bits())
-        .open(path)
-        .map_err(|error| {
-            if error.raw_os_error().map(nix::errno::Errno::from_raw)
-                == Some(nix::errno::Errno::ELOOP)
-            {
-                Unready::NotFile
-            } else {
-                Unready::Io(error)
-            }
-        })?;
+    #[cfg(not(unix))]
+    {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(Unready::NotFile);
+        }
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK).bits());
+    let opened = options.open(path).map_err(|error| {
+        #[cfg(unix)]
+        if error.raw_os_error().map(nix::errno::Errno::from_raw) == Some(nix::errno::Errno::ELOOP) {
+            return Unready::NotFile;
+        }
+        Unready::Io(error)
+    })?;
     let metadata = opened.metadata()?;
     if !metadata.is_file() || metadata.len() > cap as u64 {
         return Err(Unready::NotFile);

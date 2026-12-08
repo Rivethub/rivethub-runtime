@@ -20,6 +20,7 @@ use sha2::Digest as _;
 use tokio::io::AsyncReadExt as _;
 use wire::harness::HarnessId;
 
+use crate::listener::LocalOwner;
 use crate::status::Endpoint;
 use crate::{Error, Exit, Report, db, status};
 
@@ -197,11 +198,11 @@ fn failure_lines(totals: &[HarnessTotals]) -> String {
 }
 
 pub async fn hook(env: &Environment, stdin: &str, now: Timestamp) -> Report {
-    hook_as(env, stdin, now, nix::unistd::getuid().as_raw()).await
+    hook_as(env, stdin, now, LocalOwner::current()).await
 }
 
-async fn hook_as(env: &Environment, stdin: &str, now: Timestamp, owner_uid: u32) -> Report {
-    match writer_as(env, owner_uid).await {
+async fn hook_as(env: &Environment, stdin: &str, now: Timestamp, owner: LocalOwner) -> Report {
+    match writer_as(env, owner).await {
         Ok((writer, paths)) => report(
             ClaudeHook::new(writer, &paths)
                 .run(stdin, now, &capture::hook::ingest_key(now))
@@ -373,12 +374,12 @@ fn json_report(run: HookRun) -> Report {
 }
 
 async fn writer(env: &Environment) -> Result<(CaptureWriter<HookTransport>, config::Paths), Error> {
-    writer_as(env, nix::unistd::getuid().as_raw()).await
+    writer_as(env, LocalOwner::current()).await
 }
 
 async fn writer_as(
     env: &Environment,
-    owner_uid: u32,
+    owner: LocalOwner,
 ) -> Result<(CaptureWriter<HookTransport>, config::Paths), Error> {
     let loaded = db::load(env, None).await?;
     let paths = config::Paths::new(env)?;
@@ -394,7 +395,7 @@ async fn writer_as(
         .filter(|_| overridden.is_none());
     let endpoint = match remote {
         Some(remote) => remote_gateway(remote).await,
-        None => status::gateway_as(env, &loaded.config, POST_TIMEOUT, Some(owner_uid)).await,
+        None => status::gateway_as(env, &loaded.config, POST_TIMEOUT, Some(owner)).await,
     };
     if overridden.is_some()
         && let Err(error) = endpoint

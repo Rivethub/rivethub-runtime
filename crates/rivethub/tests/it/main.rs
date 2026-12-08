@@ -6,6 +6,7 @@ mod cli;
 mod cli_provider;
 mod composed;
 mod composed_bearer_auth;
+#[cfg(unix)]
 mod db_resilience;
 mod doctor;
 mod e2e;
@@ -15,9 +16,11 @@ mod local_ensure;
 mod mcp_memory;
 mod mcp_sqlite;
 mod memory_import;
+#[cfg(unix)]
 mod node_name;
 mod owner;
 mod pgdb;
+#[cfg(unix)]
 mod roots;
 mod sessions;
 mod share_bundles;

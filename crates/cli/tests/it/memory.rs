@@ -638,21 +638,26 @@ async fn export_output_guards(
     )
     .await;
     failure(&refused, "output directory does not exist");
-    let link = directory.join("link.gz");
-    std::os::unix::fs::symlink(out, &link).expect("symlink");
-    let linked = run(
-        &[
-            "memory",
-            "export",
-            "--sqlite",
-            source_text,
-            "--out",
-            &link.to_string_lossy(),
-        ],
-        environment,
-    )
-    .await;
-    failure(&linked, "output path is a symlink");
+    #[cfg(unix)]
+    {
+        let link = directory.join("link.gz");
+        std::os::unix::fs::symlink(out, &link).expect("symlink");
+        let linked = run(
+            &[
+                "memory",
+                "export",
+                "--sqlite",
+                source_text,
+                "--out",
+                &link.to_string_lossy(),
+            ],
+            environment,
+        )
+        .await;
+        failure(&linked, "output path is a symlink");
+    }
+    #[cfg(not(unix))]
+    let _: &std::path::Path = out;
 }
 
 #[derive(Debug, Deserialize)]
@@ -977,8 +982,7 @@ async fn export_round_trip_refuses_a_full_target_and_userinfo_is_local(pool: PgP
     let wrote = run(&["memory", "export", "--out", &out_text], &environment).await;
     assert_eq!(wrote.stdout, format!("wrote {out_text}\n"));
     let plain = gunzip(&std::fs::read(&out).expect("gzip"));
-    let host = nix::unistd::gethostname().expect("host");
-    let host = host.to_str().expect("utf-8");
+    let host = config::host_name().expect("host");
     assert!(plain.contains("-- RivetHub memory export\n-- source local\n"));
     assert!(plain.contains(&format!("-- host {host}\n")));
     assert!(plain.contains("COPY public.ros_conversations"));

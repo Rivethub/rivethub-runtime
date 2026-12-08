@@ -23,7 +23,9 @@ async fn start_stops_its_children_within_the_grace_on_sigint() -> TestResult {
     )?;
     let mut command = Command::new(env!("CARGO_BIN_EXE_rh"));
     command.arg("start").env_clear().env("HOME", home.path());
-    let Started { mut child, logs } = start(command, &["gateway listening on "]).await?;
+    let Started {
+        mut child, logs, ..
+    } = start(command, &["gateway listening on "]).await?;
     let started = tokio::time::Instant::now();
     interrupt(child.id().ok_or("rh start already stopped")?)?;
     let waited = tokio::time::timeout(kernel::shutdown::SHUTDOWN_GRACE, child.wait()).await;

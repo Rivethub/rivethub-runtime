@@ -64,13 +64,15 @@ async fn local_publish(multipart: bool) -> TestResult {
         &["gateway listening on ", "worker running summarizer"],
     )
     .await?;
-    let settled = tokio::process::Command::new(env!("CARGO_BIN_EXE_rh"))
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_rh"));
+    command
         .args(["memory", "settle", "live-ledger", "--json"])
         .env_clear()
-        .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .output()
-        .await?;
+        .env("HOME", home);
+    #[cfg(unix)]
+    command.env("PATH", "/usr/bin:/bin");
+    crate::process::preserve_system_env(&mut command);
+    let settled = command.output().await?;
     assert!(
         settled.status.success(),
         "{}",

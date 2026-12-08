@@ -76,7 +76,7 @@ impl Inbox {
     }
 
     fn sync_dir(&self) -> std::io::Result<()> {
-        std::fs::File::open(&self.dir)?.sync_all()
+        config::fs::sync_dir(&self.dir)
     }
 
     fn promote(&self, slot: &Slot) -> std::io::Result<()> {
@@ -232,6 +232,18 @@ fn remove_if_present(path: &Path) -> std::io::Result<bool> {
 }
 
 fn read_capped(path: &Path, cap: usize) -> std::io::Result<Option<Vec<u8>>> {
+    #[cfg(not(unix))]
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(std::io::Error::other(format!(
+                "refusing to follow symlink at {}",
+                path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

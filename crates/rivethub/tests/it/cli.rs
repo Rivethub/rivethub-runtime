@@ -14,21 +14,20 @@ async fn binary_dispatch_preserves_stdout_stderr_and_exit_codes() {
             "Unknown command: unknown-command",
         ),
     ] {
-        let output = tokio::time::timeout(
-            Duration::from_secs(30),
-            Command::new(env!("CARGO_BIN_EXE_rh"))
-                .args(args)
-                .env_clear()
-                .env("HOME", home.path())
-                .env("TOKIO_WORKER_THREADS", "2")
-                .kill_on_drop(true)
-                .current_dir(home.path())
-                .output(),
-        )
-        .await
-        .map_err(|error| format!("rh {args:?} exceeded the command deadline: {error}"))
-        .expect("command deadline")
-        .expect("rh");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rh"));
+        command
+            .args(args)
+            .env_clear()
+            .env("HOME", home.path())
+            .env("TOKIO_WORKER_THREADS", "2")
+            .kill_on_drop(true)
+            .current_dir(home.path());
+        crate::process::preserve_system_env(&mut command);
+        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .map_err(|error| format!("rh {args:?} exceeded the command deadline: {error}"))
+            .expect("command deadline")
+            .expect("rh");
         assert_eq!(output.status.code(), Some(code), "{args:?}");
         let actual_stdout = String::from_utf8(output.stdout).expect("stdout");
         let actual_stderr = String::from_utf8(output.stderr).expect("stderr");

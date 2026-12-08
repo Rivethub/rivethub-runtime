@@ -33,7 +33,9 @@ config = { path = "crates/config", version = "0.8.3" }
 croner = { version = "4", default-features = false }
 dunce = "1"
 eventsource-stream = "0.2"
+file-id = "0.2"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+fs4 = { version = "1", default-features = false, features = ["sync"] }
 futures = "0.3"
 gateway = { path = "crates/gateway", version = "0.8.3" }
 getrandom = "0.4"
@@ -57,6 +59,7 @@ mcp = { path = "crates/mcp", version = "0.8.3" }
 memory-postgres = { path = "crates/memory-postgres", version = "0.8.3" }
 memory-sqlite = { path = "crates/memory-sqlite", version = "0.8.3" }
 migrate = { path = "crates/migrate", version = "0.8.3" }
+netstat2 = "0.11"
 nix = { version = "0.30", features = ["process", "signal", "fs", "user"] }
 oauth2 = { version = "5.0.0", default-features = false }
 opener = "0.9"

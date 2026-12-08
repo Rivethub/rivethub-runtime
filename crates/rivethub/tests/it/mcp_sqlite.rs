@@ -76,7 +76,8 @@ async fn stdio_mcp_reads_the_sqlite_store_of_a_local_node() -> TestResult {
             database.display()
         ),
     )?;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rh"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rh"));
+    command
         .arg("mcp")
         .env_clear()
         .env("HOME", home.path())
@@ -84,8 +85,9 @@ async fn stdio_mcp_reads_the_sqlite_store_of_a_local_node() -> TestResult {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn_guarded()?;
+        .kill_on_drop(true);
+    crate::process::preserve_system_env(&mut command);
+    let mut child = command.spawn_guarded()?;
     let stdout = child.stdout.take().ok_or("missing stdout")?;
     let stdin = child.stdin.take().ok_or("missing stdin")?;
     let client = tokio::time::timeout(
@@ -198,7 +200,8 @@ async fn seeded_node(gateway: &str) -> TestResult<Node> {
             database.display()
         ),
     )?;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rh"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rh"));
+    command
         .arg("mcp")
         .env_clear()
         .env("HOME", home.path())
@@ -206,8 +209,9 @@ async fn seeded_node(gateway: &str) -> TestResult<Node> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn_guarded()?;
+        .kill_on_drop(true);
+    crate::process::preserve_system_env(&mut command);
+    let mut child = command.spawn_guarded()?;
     let stdout = child.stdout.take().ok_or("missing stdout")?;
     let stdin = child.stdin.take().ok_or("missing stdin")?;
     let client = tokio::time::timeout(

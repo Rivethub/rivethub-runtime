@@ -1,14 +1,19 @@
 pub(crate) mod command;
+#[cfg(unix)]
 mod unit;
 
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use config::{Environment, Paths};
+use config::Environment;
+#[cfg(unix)]
+use config::Paths;
 use tokio_util::sync::CancellationToken;
 
 use crate::{Exit, Report};
+#[cfg(unix)]
 pub use unit::Unit;
+#[cfg(unix)]
 pub(crate) use unit::ignored_environment_files;
 
 #[derive(Debug, Subcommand, Clone, Copy, strum::Display)]
@@ -39,6 +44,16 @@ pub enum Scope {
 }
 
 impl Scope {
+    #[cfg(unix)]
+    pub fn current() -> Self {
+        Self::for_uid(nix::unistd::geteuid().as_raw())
+    }
+
+    #[cfg(not(unix))]
+    pub fn current() -> Self {
+        Self::User
+    }
+
     pub fn for_uid(uid: u32) -> Self {
         if uid == 0 { Self::System } else { Self::User }
     }
@@ -50,6 +65,7 @@ impl Scope {
         }
     }
 
+    #[cfg(unix)]
     pub async fn read_journal(
         self,
         arguments: &[String],
@@ -67,6 +83,19 @@ impl Scope {
         }
     }
 
+    #[cfg(not(unix))]
+    #[expect(clippy::unused_async)]
+    pub async fn read_journal(
+        self,
+        _arguments: &[String],
+        _follow: bool,
+        _env: &Environment,
+        _shutdown: &CancellationToken,
+    ) -> Result<Report, ServiceError> {
+        Err(ServiceError::Unsupported)
+    }
+
+    #[cfg(unix)]
     fn command(self, program: &'static str, env: &Environment) -> tokio::process::Command {
         let mut command = command::command(program, env);
         if self == Self::User {
@@ -75,6 +104,7 @@ impl Scope {
         command
     }
 
+    #[cfg(unix)]
     pub async fn run(
         self,
         action: ServiceCommand,
@@ -122,6 +152,18 @@ impl Scope {
         }
     }
 
+    #[cfg(not(unix))]
+    #[expect(clippy::unused_async)]
+    pub async fn run(
+        self,
+        _action: ServiceCommand,
+        _env: &Environment,
+        _shutdown: &CancellationToken,
+    ) -> Result<Report, ServiceError> {
+        Err(ServiceError::Unsupported)
+    }
+
+    #[cfg(unix)]
     async fn systemctl(
         self,
         args: &[&str],
@@ -133,6 +175,7 @@ impl Scope {
         command::capture(command, "systemctl", shutdown).await
     }
 
+    #[cfg(unix)]
     async fn init(
         self,
         env: &Environment,
@@ -171,7 +214,8 @@ impl Scope {
         if self == Self::User {
             let user =
                 tokio::task::spawn_blocking(|| nix::unistd::User::from_uid(nix::unistd::geteuid()))
-                    .await??
+                    .await?
+                    .map_err(|error| ServiceError::Account(error.into()))?
                     .ok_or(ServiceError::User)?;
             let mut command = command::command("loginctl", env);
             command.args(["show-user", &user.name, "--property=Linger", "--value"]);
@@ -190,11 +234,19 @@ impl Scope {
         Ok(Report::success(message))
     }
 
+    #[cfg(unix)]
     pub(crate) async fn repair_preface(self, env: &Environment) -> Result<String, ServiceError> {
         let env = env.clone();
         tokio::task::spawn_blocking(move || repair_unit(self, &env)).await?
     }
 
+    #[cfg(not(unix))]
+    #[expect(clippy::unused_async)]
+    pub(crate) async fn repair_preface(self, _env: &Environment) -> Result<String, ServiceError> {
+        Ok(String::new())
+    }
+
+    #[cfg(unix)]
     pub(crate) async fn replaced_binary_hint(self, env: &Environment) -> Option<String> {
         #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
         let Ok(paths) = Paths::new(env) else {
@@ -215,6 +267,13 @@ impl Scope {
             })
     }
 
+    #[cfg(not(unix))]
+    #[expect(clippy::unused_async)]
+    pub(crate) async fn replaced_binary_hint(self, _env: &Environment) -> Option<String> {
+        None
+    }
+
+    #[cfg(unix)]
     pub(crate) async fn reload(
         self,
         env: &Environment,
@@ -226,6 +285,17 @@ impl Scope {
             .map(|_| ())
     }
 
+    #[cfg(not(unix))]
+    #[expect(clippy::unused_async)]
+    pub(crate) async fn reload(
+        self,
+        _env: &Environment,
+        _shutdown: &CancellationToken,
+    ) -> Result<(), ServiceError> {
+        Err(ServiceError::Unsupported)
+    }
+
+    #[cfg(unix)]
     async fn take_over_detached(
         self,
         env: &Environment,
@@ -255,24 +325,26 @@ impl Scope {
     }
 }
 
+#[cfg(unix)]
 async fn detached_pid(env: &Environment) -> Result<Option<u32>, ServiceError> {
     let pid = match crate::process::read_pid(env).await {
         Ok(Some(pid)) => pid,
         Ok(None) | Err(crate::Error::Pid) => return Ok(None),
         Err(error) => return Err(process_error(error)),
     };
-    match nix::sys::signal::kill(pid, None) {
-        Ok(()) | Err(nix::errno::Errno::EPERM) => {}
-        Err(nix::errno::Errno::ESRCH) => return Ok(None),
-        Err(error) => return Err(error.into()),
+    if !config::process_alive(pid) {
+        return Ok(None);
     }
-    Ok(Some(u32::try_from(pid.as_raw())?))
+    Ok(Some(pid))
 }
 
+#[cfg(unix)]
 async fn stop_detached(env: &Environment, pid: u32) -> Result<bool, ServiceError> {
     let refused = ServiceError::Running { pid };
-    let report = crate::process::stop(env).await.map_err(|_| refused)?;
-    if !report.stdout.starts_with("Sent SIGTERM") {
+    let outcome = crate::process::stop_detailed(env)
+        .await
+        .map_err(|_| refused)?;
+    if !matches!(outcome, crate::process::StopOutcome::Stopped { .. }) {
         return Ok(false);
     }
     let raw = i32::try_from(pid)?;
@@ -286,11 +358,12 @@ async fn stop_detached(env: &Environment, pid: u32) -> Result<bool, ServiceError
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(ServiceError::Account(error.into())),
         }
     }
 }
 
+#[cfg(unix)]
 fn process_gone(pid: i32) -> Result<bool, nix::errno::Errno> {
     match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None) {
         Err(nix::errno::Errno::ESRCH) => Ok(true),
@@ -300,6 +373,7 @@ fn process_gone(pid: i32) -> Result<bool, nix::errno::Errno> {
     }
 }
 
+#[cfg(unix)]
 fn zombie(pid: i32) -> bool {
     #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
     let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
@@ -327,6 +401,7 @@ pub(crate) fn executable() -> std::io::Result<PathBuf> {
     std::env::current_exe().and_then(installed_path)
 }
 
+#[cfg(unix)]
 fn repair_unit(scope: Scope, env: &Environment) -> Result<String, ServiceError> {
     #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
     let Ok(paths) = Paths::new(env) else {
@@ -358,6 +433,7 @@ fn repair_unit(scope: Scope, env: &Environment) -> Result<String, ServiceError> 
     }
 }
 
+#[cfg(unix)]
 fn finish_line(message: String) -> String {
     if message.ends_with('\n') {
         message
@@ -366,13 +442,14 @@ fn finish_line(message: String) -> String {
     }
 }
 
+#[cfg(unix)]
 #[expect(clippy::wildcard_enum_match_arm)]
 fn process_error(error: crate::Error) -> ServiceError {
     match error {
         crate::Error::Config(error) => ServiceError::Config(error),
         crate::Error::Io(source) => ServiceError::Io(source),
         crate::Error::Task(error) => ServiceError::Task(error),
-        crate::Error::Signal(errno) => ServiceError::Account(errno),
+        crate::Error::Signal(source) => ServiceError::Account(source),
         other => ServiceError::Node(other.to_string()),
     }
 }
@@ -419,7 +496,9 @@ pub enum ServiceError {
     #[error(transparent)]
     Task(#[from] tokio::task::JoinError),
     #[error(transparent)]
-    Account(#[from] nix::errno::Errno),
+    Account(std::io::Error),
+    #[error("rh service manages systemd units on Linux; on Windows run `rh local --ensure`")]
+    Unsupported,
     #[error("service command cancelled")]
     Cancelled,
     #[error(
@@ -430,7 +509,7 @@ pub enum ServiceError {
     Node(String),
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use config::Environment;
 

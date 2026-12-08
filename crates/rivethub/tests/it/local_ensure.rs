@@ -21,7 +21,7 @@ enum Summary {
 struct Running {
     origin: String,
     port: u16,
-    pid: Option<i32>,
+    pid: Option<u32>,
     node: String,
     version: Option<String>,
 }
@@ -67,14 +67,16 @@ impl Node {
     }
 
     async fn rh(&self, args: &[&str]) -> TestResult<Output> {
-        let output = Command::new(env!("CARGO_BIN_EXE_rh"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rh"));
+        command
             .args(args)
             .env_clear()
             .env("HOME", self.path())
             .env("TOKIO_WORKER_THREADS", "2")
             .current_dir(self.path())
-            .kill_on_drop(true)
-            .output();
+            .kill_on_drop(true);
+        crate::process::preserve_system_env(&mut command);
+        let output = command.output();
         Ok(tokio::time::timeout(Duration::from_secs(60), output).await??)
     }
 
@@ -99,7 +101,7 @@ impl Node {
         Ok((output, value))
     }
 
-    fn pid(&self) -> TestResult<i32> {
+    fn pid(&self) -> TestResult<u32> {
         Ok(std::fs::read_to_string(self.pid_file())?.trim().parse()?)
     }
 
@@ -120,11 +122,22 @@ impl Node {
 impl Drop for Node {
     fn drop(&mut self) {
         if let Ok(pid) = self.pid() {
-            match nix::sys::signal::kill(
-                nix::unistd::Pid::from_raw(pid),
-                nix::sys::signal::Signal::SIGTERM,
-            ) {
-                Ok(()) | Err(_) => {}
+            #[cfg(unix)]
+            if let Ok(raw) = i32::try_from(pid) {
+                match nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(raw),
+                    nix::sys::signal::Signal::SIGTERM,
+                ) {
+                    Ok(()) | Err(_) => {}
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let marker = cli::stop_marker_path(&self.path().join(".rivethub"), pid);
+                if let Some(parent) = marker.parent() {
+                    drop(std::fs::create_dir_all(parent));
+                }
+                drop(std::fs::write(&marker, b"stop\n"));
             }
         }
     }

@@ -13,18 +13,16 @@ async fn check_refuses_an_off_loopback_host_without_tls() -> Result<(), Box<dyn 
             home.path().display()
         ),
     )?;
-    let output = tokio::time::timeout(
-        Duration::from_secs(30),
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_rh"))
-            .args(["gateway", "--check"])
-            .env_clear()
-            .env("HOME", home.path())
-            .env("RIVETHUB_SHARED_DIR", home.path())
-            .env("TOKIO_WORKER_THREADS", "2")
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await??;
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_rh"));
+    command
+        .args(["gateway", "--check"])
+        .env_clear()
+        .env("HOME", home.path())
+        .env("RIVETHUB_SHARED_DIR", home.path())
+        .env("TOKIO_WORKER_THREADS", "2")
+        .kill_on_drop(true);
+    crate::process::preserve_system_env(&mut command);
+    let output = tokio::time::timeout(Duration::from_secs(30), command.output()).await??;
     assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8(output.stderr)?;
     assert!(

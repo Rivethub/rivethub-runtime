@@ -330,6 +330,7 @@ async fn wiki_summary_without_conversation_preserves_absence(pool: PgPool) -> Te
     Ok(())
 }
 
+#[cfg(unix)]
 #[sqlx::test(migrator = "migrate::POSTGRES")]
 async fn wiki_file_failure_marks_extraction_failed_and_retry_reconciles(
     pool: PgPool,

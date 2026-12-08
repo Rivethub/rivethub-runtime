@@ -172,12 +172,11 @@ fn classify(host: &str) -> Source {
 }
 
 fn machine_name() -> Result<String, Error> {
-    let raw = nix::unistd::gethostname().map_err(|_| Error::HostUnavailable)?;
-    let text = raw.to_str().ok_or(Error::HostName)?;
+    let text = config::host_name().map_err(|_| Error::HostUnavailable)?;
     if text.is_empty() || text.contains(['\n', '\r']) {
         Err(Error::HostUnavailable)
     } else {
-        Ok(text.to_owned())
+        Ok(text)
     }
 }
 

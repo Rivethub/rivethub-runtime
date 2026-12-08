@@ -56,6 +56,12 @@ wire = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["hostname"] }
 
+[target.'cfg(windows)'.dependencies]
+file-id = { workspace = true }
+fs4 = { workspace = true }
+netstat2 = { workspace = true }
+sysinfo = { workspace = true }
+
 [dev-dependencies]
 half = { workspace = true }
 rcgen = { workspace = true, features = ["x509-parser"] }

@@ -1,18 +1,21 @@
+#[cfg(target_os = "linux")]
 use std::ffi::{OsStr, OsString};
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::time::Duration;
 
 use config::Environment;
-use nix::errno::Errno;
-use nix::sys::signal::{Signal, kill};
-use nix::unistd::Pid;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::UpdateError;
 use crate::service::command::{capture, require_success};
-use crate::{Cli, Command, Error, Report, process};
+#[cfg(target_os = "linux")]
+use crate::{Cli, Command};
+use crate::{Error, Report, process};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 const READY_SECONDS: &str = "30";
@@ -20,12 +23,14 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Restart {
+    #[cfg(unix)]
     Service,
     Standalone,
     Skipped,
 }
 
 impl Restart {
+    #[cfg(unix)]
     pub(super) async fn plan(unit: &Path, no_restart: bool) -> Result<Self, UpdateError> {
         if no_restart {
             return Ok(Self::Skipped);
@@ -57,15 +62,11 @@ pub(super) async fn restart_standalone(
             .push_str("No RivetHub node is running, so none needed a restart.\n");
         return Ok(());
     };
-    match kill(pid, None) {
-        Ok(()) => {}
-        Err(Errno::ESRCH) => {
-            report.stdout.push_str(
-                "No RivetHub node is running (stale PID file), so none needed a restart.\n",
-            );
-            return Ok(());
-        }
-        Err(error) => return Err(failed(format!("check PID {pid}"), error.into())),
+    if !config::process_alive(pid) {
+        report
+            .stdout
+            .push_str("No RivetHub node is running (stale PID file), so none needed a restart.\n");
+        return Ok(());
     }
     let Some(flags) = local_flags(pid).await? else {
         report.stdout.extend([
@@ -78,10 +79,7 @@ pub(super) async fn restart_standalone(
     report
         .stdout
         .extend(["Stopping the local node (PID ", &pid.to_string(), ")...\n"]);
-    match kill(pid, Signal::SIGTERM) {
-        Ok(()) | Err(Errno::ESRCH) => {}
-        Err(error) => return Err(failed(format!("send SIGTERM to PID {pid}"), error.into())),
-    }
+    stop_running(env, pid).await?;
     wait_gone(pid, shutdown).await?;
     report
         .stdout
@@ -107,10 +105,33 @@ pub(super) async fn restart_standalone(
     Ok(())
 }
 
-async fn local_flags(pid: Pid) -> Result<Option<Vec<String>>, UpdateError> {
-    if !cfg!(target_os = "linux") {
-        return Ok(Some(Vec::new()));
+#[cfg(unix)]
+#[expect(clippy::unused_async)]
+async fn stop_running(_env: &Environment, pid: u32) -> Result<(), UpdateError> {
+    let raw =
+        i32::try_from(pid).map_err(|_| failed(format!("send SIGTERM to PID {pid}"), Error::Pid))?;
+    match nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(raw),
+        nix::sys::signal::Signal::SIGTERM,
+    ) {
+        Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+        Err(error) => Err(failed(
+            format!("send SIGTERM to PID {pid}"),
+            Error::Signal(error.into()),
+        )),
     }
+}
+
+#[cfg(not(unix))]
+async fn stop_running(env: &Environment, pid: u32) -> Result<(), UpdateError> {
+    process::stop(env)
+        .await
+        .map_err(|source| failed(format!("stop PID {pid}"), source))?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn local_flags(pid: u32) -> Result<Option<Vec<String>>, UpdateError> {
     let path = PathBuf::from(format!("/proc/{pid}/cmdline"));
     let cmdline = tokio::fs::read(&path)
         .await
@@ -118,6 +139,13 @@ async fn local_flags(pid: Pid) -> Result<Option<Vec<String>>, UpdateError> {
     Ok(local_arguments(&cmdline))
 }
 
+#[cfg(not(target_os = "linux"))]
+#[expect(clippy::unused_async)]
+async fn local_flags(_pid: u32) -> Result<Option<Vec<String>>, UpdateError> {
+    Ok(Some(Vec::new()))
+}
+
+#[cfg(target_os = "linux")]
 fn local_arguments(cmdline: &[u8]) -> Option<Vec<String>> {
     let mut from_local = cmdline
         .split(|byte| *byte == 0)
@@ -146,6 +174,7 @@ fn local_arguments(cmdline: &[u8]) -> Option<Vec<String>> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn bind_flags(port: Option<u16>, no_lan: bool, no_cloud: bool) -> Vec<String> {
     let mut flags = Vec::new();
     if let Some(port) = port {
@@ -160,17 +189,15 @@ fn bind_flags(port: Option<u16>, no_lan: bool, no_cloud: bool) -> Vec<String> {
     flags
 }
 
-async fn wait_gone(pid: Pid, shutdown: &CancellationToken) -> Result<(), UpdateError> {
+async fn wait_gone(pid: u32, shutdown: &CancellationToken) -> Result<(), UpdateError> {
     let deadline = Instant::now() + STOP_TIMEOUT;
     loop {
-        match kill(pid, None) {
-            Err(Errno::ESRCH) => return Ok(()),
-            Ok(()) => {}
-            Err(error) => return Err(failed(format!("check PID {pid}"), error.into())),
+        if !config::process_alive(pid) {
+            return Ok(());
         }
         if Instant::now() >= deadline {
             return Err(UpdateError::Stopping {
-                pid: pid.as_raw(),
+                pid,
                 seconds: STOP_TIMEOUT.as_secs(),
             });
         }

@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 
 use crate::support;
@@ -286,6 +287,7 @@ fn seed_finished_checkpoints(out: &std::path::Path) {
     .expect("snapshot");
 }
 
+#[cfg(unix)]
 fn sqlite_stamp(path: &std::path::Path) -> String {
     let meta = std::fs::metadata(path).expect("metadata");
     format!(
@@ -293,6 +295,47 @@ fn sqlite_stamp(path: &std::path::Path) -> String {
         meta.dev(),
         meta.ino()
     )
+}
+
+#[cfg(windows)]
+fn sqlite_stamp(path: &std::path::Path) -> String {
+    let (device, inode) = match file_id::get_file_id(path).expect("file id") {
+        file_id::FileId::Inode {
+            device_id,
+            inode_number,
+        } => (device_id, inode_number),
+        file_id::FileId::LowRes {
+            volume_serial_number,
+            file_index,
+        } => (u64::from(volume_serial_number), file_index),
+        file_id::FileId::HighRes {
+            volume_serial_number,
+            file_id,
+        } => {
+            let [
+                b0,
+                b1,
+                b2,
+                b3,
+                b4,
+                b5,
+                b6,
+                b7,
+                b8,
+                b9,
+                b10,
+                b11,
+                b12,
+                b13,
+                b14,
+                b15,
+            ] = file_id.to_le_bytes();
+            let low = u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]);
+            let high = u64::from_le_bytes([b8, b9, b10, b11, b12, b13, b14, b15]);
+            (volume_serial_number, low ^ high)
+        }
+    };
+    format!(r#"{{"kind":"sqlite","device":{device},"inode":{inode}}}"#)
 }
 
 #[sqlx::test(migrator = "migrate::POSTGRES")]

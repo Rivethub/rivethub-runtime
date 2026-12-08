@@ -43,24 +43,9 @@ async fn dispatch(command: cli::Cli, env: &Environment) -> Exit {
         rivethub::logging::init(env);
     }
     let shutdown = tokio_util::sync::CancellationToken::new();
-    let mut sigterm = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-    {
-        Ok(signal) => signal,
+    let dispatch = match run_dispatch(command, env, &shutdown).await {
+        Ok(dispatch) => dispatch,
         Err(error) => return write(cli::Report::failure(&cli::Error::Io(error))),
-    };
-    let operation = cli::dispatch(command, env, &shutdown);
-    tokio::pin!(operation);
-    let dispatch = tokio::select! {
-        dispatch = &mut operation => dispatch,
-        signal = tokio::signal::ctrl_c() => {
-            if let Err(error) = signal { return write(cli::Report::failure(&cli::Error::Io(error))); }
-            shutdown.cancel();
-            operation.await
-        }
-        _ = sigterm.recv() => {
-            shutdown.cancel();
-            operation.await
-        }
     };
     match dispatch {
         cli::Dispatch::Gateway { check, config } => {
@@ -85,6 +70,117 @@ async fn dispatch(command: cli::Cli, env: &Environment) -> Exit {
         cli::Dispatch::Local(prepared) => rivethub::local::start(env, *prepared).await,
         cli::Dispatch::Complete(report) => write(report),
     }
+}
+
+#[cfg(unix)]
+async fn run_dispatch(
+    command: cli::Cli,
+    env: &Environment,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> std::io::Result<cli::Dispatch> {
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let operation = cli::dispatch(command, env, shutdown);
+    tokio::pin!(operation);
+    let dispatch = tokio::select! {
+        dispatch = &mut operation => dispatch,
+        signal = tokio::signal::ctrl_c() => {
+            signal?;
+            shutdown.cancel();
+            operation.await
+        }
+        _ = sigterm.recv() => {
+            shutdown.cancel();
+            operation.await
+        }
+    };
+    Ok(dispatch)
+}
+
+#[cfg(windows)]
+async fn run_dispatch(
+    command: cli::Cli,
+    env: &Environment,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> std::io::Result<cli::Dispatch> {
+    let mut ctrl_break = tokio::signal::windows::ctrl_break()?;
+    let mut ctrl_close = tokio::signal::windows::ctrl_close()?;
+    let mut ctrl_shutdown = tokio::signal::windows::ctrl_shutdown()?;
+    let stop_marker = match config::Paths::new(env) {
+        Ok(paths) => Some(cli::stop_marker_path(
+            &paths.state_dir(),
+            std::process::id(),
+        )),
+        Err(error) => {
+            tracing::debug!(%error, "state directory unavailable for stop watcher");
+            None
+        }
+    };
+    if let Some(marker) = &stop_marker {
+        drop(std::fs::remove_file(marker));
+    }
+    let operation = cli::dispatch(command, env, shutdown);
+    tokio::pin!(operation);
+    let dispatch = tokio::select! {
+        dispatch = &mut operation => dispatch,
+        signal = tokio::signal::ctrl_c() => {
+            signal?;
+            shutdown.cancel();
+            operation.await
+        }
+        _ = ctrl_break.recv() => {
+            shutdown.cancel();
+            operation.await
+        }
+        _ = ctrl_close.recv() => {
+            shutdown.cancel();
+            operation.await
+        }
+        _ = ctrl_shutdown.recv() => {
+            shutdown.cancel();
+            operation.await
+        }
+        () = wait_stop_marker(stop_marker.as_deref()) => {
+            shutdown.cancel();
+            operation.await
+        }
+    };
+    if let Some(marker) = stop_marker {
+        drop(std::fs::remove_file(marker));
+    }
+    Ok(dispatch)
+}
+
+#[cfg(windows)]
+async fn wait_stop_marker(marker: Option<&std::path::Path>) {
+    let Some(marker) = marker else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    loop {
+        if marker.exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+async fn run_dispatch(
+    command: cli::Cli,
+    env: &Environment,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> std::io::Result<cli::Dispatch> {
+    let operation = cli::dispatch(command, env, shutdown);
+    tokio::pin!(operation);
+    let dispatch = tokio::select! {
+        dispatch = &mut operation => dispatch,
+        signal = tokio::signal::ctrl_c() => {
+            signal?;
+            shutdown.cancel();
+            operation.await
+        }
+    };
+    Ok(dispatch)
 }
 
 fn overlay(env: &Environment, config: Option<std::path::PathBuf>) -> Environment {

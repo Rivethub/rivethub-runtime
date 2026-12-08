@@ -45,6 +45,7 @@ async fn host(
     .await?)
 }
 
+#[cfg(unix)]
 pub(crate) fn tools_folder(
     config: &config::Config,
     env: &Environment,

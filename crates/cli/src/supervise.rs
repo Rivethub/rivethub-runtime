@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -6,8 +7,11 @@ use std::time::{Duration, Instant};
 use config::Environment;
 
 use crate::roots::{self, ServiceRoot};
+#[cfg(unix)]
 use nix::errno::Errno;
+#[cfg(unix)]
 use nix::sys::signal::{Signal, kill};
+#[cfg(unix)]
 use nix::unistd::Pid;
 use tokio::process::Child;
 use tokio::sync::mpsc::UnboundedSender;
@@ -58,6 +62,14 @@ impl RestartPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display)]
+pub enum StopSignal {
+    #[strum(serialize = "SIGTERM")]
+    Terminate,
+    #[strum(serialize = "SIGKILL")]
+    Kill,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SupervisionEvent {
     Spawned {
@@ -70,7 +82,7 @@ pub enum SupervisionEvent {
     },
     Stopped {
         root: ServiceRoot,
-        signal: Signal,
+        signal: StopSignal,
     },
 }
 
@@ -304,7 +316,7 @@ async fn supervise_root(
                         observer.as_ref(),
                         SupervisionEvent::Stopped {
                             root,
-                            signal: Signal::SIGTERM,
+                            signal: StopSignal::Terminate,
                         },
                     );
                     return Ok(());
@@ -317,10 +329,14 @@ async fn supervise_root(
                         delay,
                     },
                 );
+                #[cfg(unix)]
+                let exit_signal = status.signal();
+                #[cfg(not(unix))]
+                let exit_signal: Option<i32> = None;
                 tracing::warn!(
                     "service root {root} exited (code {:?}, signal {:?}); restarting in {delay:?}",
                     status.code(),
-                    status.signal()
+                    exit_signal
                 );
                 tokio::select! {
                     () = shutdown.cancelled() => return Ok(()),
@@ -389,20 +405,21 @@ async fn stop_unusable(child: &mut Child) {
     }
 }
 
-async fn stop_child(child: &mut Child, grace: Duration) -> Result<Signal, Error> {
+#[cfg(unix)]
+async fn stop_child(child: &mut Child, grace: Duration) -> Result<StopSignal, Error> {
     let Some(pid) = child.id() else {
         tracing::warn!("supervised child had already exited");
-        return Ok(Signal::SIGTERM);
+        return Ok(StopSignal::Terminate);
     };
     let raw = match i32::try_from(pid) {
         Ok(raw) if raw > 1 => raw,
         Ok(raw) => {
             tracing::error!("refusing to signal child pid {raw}");
-            return Ok(Signal::SIGKILL);
+            return Ok(StopSignal::Kill);
         }
         Err(error) => {
             tracing::error!("supervised child pid {pid} cannot be signalled: {error}");
-            return Ok(Signal::SIGKILL);
+            return Ok(StopSignal::Kill);
         }
     };
     let target = Pid::from_raw(raw);
@@ -421,7 +438,7 @@ async fn stop_child(child: &mut Child, grace: Duration) -> Result<Signal, Error>
         () = tokio::time::sleep(grace) => false,
     };
     if exited {
-        return Ok(Signal::SIGTERM);
+        return Ok(StopSignal::Terminate);
     }
     match kill(target, Signal::SIGKILL) {
         Ok(()) | Err(Errno::ESRCH) => {}
@@ -430,18 +447,30 @@ async fn stop_child(child: &mut Child, grace: Duration) -> Result<Signal, Error>
     reap_killed(child, pid, grace).await
 }
 
+#[cfg(not(unix))]
+async fn stop_child(child: &mut Child, grace: Duration) -> Result<StopSignal, Error> {
+    let Some(pid) = child.id() else {
+        tracing::warn!("supervised child had already exited");
+        return Ok(StopSignal::Terminate);
+    };
+    if let Err(error) = child.kill().await {
+        tracing::error!("stopping child {pid} failed: {error}");
+    }
+    reap_killed(child, pid, grace).await
+}
+
 fn grace_elapsed_on_the_wall(wall: Duration, grace: Duration) -> bool {
     wall >= grace / 2
 }
 
-fn killed(pid: u32, result: std::io::Result<std::process::ExitStatus>) -> Signal {
+fn killed(pid: u32, result: std::io::Result<std::process::ExitStatus>) -> StopSignal {
     if let Err(error) = result {
         tracing::error!("reaping child {pid} failed: {error}");
     }
-    Signal::SIGKILL
+    StopSignal::Kill
 }
 
-async fn reap_killed(child: &mut Child, pid: u32, grace: Duration) -> Result<Signal, Error> {
+async fn reap_killed(child: &mut Child, pid: u32, grace: Duration) -> Result<StopSignal, Error> {
     let started = Instant::now();
     let finished = tokio::select! {
         result = child.wait() => Some(result),

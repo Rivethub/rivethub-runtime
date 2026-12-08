@@ -182,10 +182,7 @@ fn bind_host(env: &Environment, no_lan: bool) -> Result<&'static str, Error> {
 }
 
 fn tls_ready(config: &Config, env: &Environment, host: &str) -> Result<bool, Error> {
-    let hostname = nix::unistd::gethostname()
-        .map_err(|_| Error::HostName)?
-        .into_string()
-        .map_err(|_| Error::HostName)?;
+    let hostname = config::host_name().map_err(|_| Error::HostName)?;
     let node = config::resolve_node_name(config, env, hostname.trim())?;
     let mut section = config.gateway.clone().unwrap_or_default();
     section.host = Some(host.to_owned());

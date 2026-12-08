@@ -24,7 +24,7 @@ deny = [
   { crate = "openssl-sys" },
   { crate = "native-tls" },
   { crate = "ring" },
-  { crate = "anyhow", wrappers = ["agent-client-protocol", "agent-client-protocol-schema"] },
+  { crate = "anyhow", wrappers = ["agent-client-protocol", "agent-client-protocol-schema", "netlink-packet-core", "netlink-packet-sock-diag", "netlink-packet-utils"] },
   { crate = "async-std" },
   { crate = "tmux_interface" },
 

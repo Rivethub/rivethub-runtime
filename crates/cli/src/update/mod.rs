@@ -17,8 +17,10 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 use wire::gateway::account::UpdateSource;
 
+use crate::service::Scope;
+#[cfg(unix)]
+use crate::service::ServiceCommand;
 use crate::service::command::{capture, require_success};
-use crate::service::{Scope, ServiceCommand};
 use crate::{Error, Exit, Report, configuration, db};
 pub use error::UpdateError;
 use node::Restart;
@@ -191,8 +193,17 @@ impl Updater {
         let loaded = db::load(env, None).await?;
         report.stderr.push_str(&configuration::notices(&loaded));
         let target = db::Target::configured(&loaded.config, env)?;
-        let unit = self.scope.unit_path(config::Paths::new(env)?.home());
-        let restart = Restart::plan(&unit, args.no_restart).await?;
+        #[cfg(unix)]
+        let restart = {
+            let unit = self.scope.unit_path(config::Paths::new(env)?.home());
+            Restart::plan(&unit, args.no_restart).await?
+        };
+        #[cfg(not(unix))]
+        let restart = if args.no_restart {
+            Restart::Skipped
+        } else {
+            Restart::Standalone
+        };
         let binary = self.binary.clone();
         let installation = Arc::new(
             tokio::task::spawn_blocking(move || files::Installation::prepare(binary)).await??,
@@ -265,6 +276,7 @@ impl Updater {
         .await
     }
 
+    #[cfg(unix)]
     async fn restart(
         &self,
         env: &Environment,
@@ -298,6 +310,7 @@ impl Updater {
                 report.stdout.push_str(&note);
                 report.stdout.push_str("Restart skipped (--no-restart).\n");
             }
+            #[cfg(unix)]
             Restart::Service => self.restart(env, shutdown, report).await?,
             Restart::Standalone => {
                 node::restart_standalone(&self.binary, env, shutdown, report).await?;
@@ -407,7 +420,7 @@ async fn prepare_web(
         if env.text("RIVETHUB_HOME").is_none()
             && paths.legacy_home().symlink_metadata().is_ok()
             && !paths.state_dir().try_exists()?
-            && state.parent() == Some(paths.home().canonicalize()?.as_path())
+            && state.parent() == Some(config::fs::canonical_path(paths.home())?.as_path())
             && state.file_name() == paths.state_dir().file_name()
         {
             return Err(UpdateError::WebLegacyState.into());
@@ -441,12 +454,7 @@ pub(crate) async fn run(
         "https://api.github.com/repos{}/releases/",
         repository.path()
     ))?;
-    let updater = Updater::new(
-        binary,
-        releases,
-        web_endpoint(env)?,
-        Scope::for_uid(nix::unistd::geteuid().as_raw()),
-    );
+    let updater = Updater::new(binary, releases, web_endpoint(env)?, Scope::current());
     Ok(updater.run(&args, env, shutdown).await)
 }
 
@@ -458,7 +466,7 @@ async fn migrate(
     report: &mut Report,
 ) -> Result<(), Error> {
     report.stdout.push_str("Applying database migrations...\n");
-    let mut migration = tokio::process::Command::new(staging.join("rivethub-migrate"));
+    let mut migration = tokio::process::Command::new(staging.join(files::MIGRATE_BIN));
     migration
         .env_clear()
         .envs(env.iter())

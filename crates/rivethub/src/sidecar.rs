@@ -1,5 +1,7 @@
 use jiff::tz::TimeZone;
+#[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
+#[cfg(unix)]
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -89,6 +91,7 @@ struct TcpEndpoint {
     bearer: mcp::transport::Bearer,
 }
 
+#[cfg(unix)]
 struct UnixEndpoint {
     path: PathBuf,
     bearer: Option<mcp::transport::Bearer>,
@@ -98,6 +101,7 @@ enum Selected {
     Stdio,
     Network {
         tcp: Option<TcpEndpoint>,
+        #[cfg(unix)]
         unix: Option<UnixEndpoint>,
     },
 }
@@ -215,16 +219,21 @@ async fn run_server(
     served: Served,
     shutdown: &CancellationToken,
 ) -> Result<(), SidecarError> {
-    let folder = crate::composition::plugins::tools_folder(config, env)?;
-    let plugins =
-        mcp::plugins::SocketTools::new(folder.join("tools.sock"), folder.join("tools.token"))?;
+    #[cfg(unix)]
+    let plugins = {
+        let folder = crate::composition::plugins::tools_folder(config, env)?;
+        mcp::plugins::SocketTools::new(folder.join("tools.sock"), folder.join("tools.token"))?
+    };
     let identity = crate::composition::identities::load(config, env).await?;
     let viewer = identity.primary();
     let mut builder = mcp::Server::builder(memory, shutdown.child_token())
         .store_identity(viewer.as_str())
         .await?
-        .display_zone(display_zone(env))
-        .plugins(Arc::new(plugins));
+        .display_zone(display_zone(env));
+    #[cfg(unix)]
+    {
+        builder = builder.plugins(Arc::new(plugins));
+    }
     if let Some(origin) = cli::recall_origin(env, config).await {
         builder = builder.page_origin(origin);
     }
@@ -322,11 +331,28 @@ fn select(config: &Config) -> Result<Selected, SidecarError> {
         ));
     }
     let tcp = tcp_endpoint(section)?;
-    let unix = unix_endpoint(section)?;
-    if tcp.is_none() && unix.is_none() {
-        Ok(Selected::Stdio)
-    } else {
-        Ok(Selected::Network { tcp, unix })
+    #[cfg(unix)]
+    {
+        let unix = unix_endpoint(section)?;
+        if tcp.is_none() && unix.is_none() {
+            Ok(Selected::Stdio)
+        } else {
+            Ok(Selected::Network { tcp, unix })
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if section.socket.is_some() {
+            return Err(SidecarError::Invalid(
+                "MCP Unix sockets are not supported on Windows; configure host and port or use stdio"
+                    .into(),
+            ));
+        }
+        if tcp.is_none() {
+            Ok(Selected::Stdio)
+        } else {
+            Ok(Selected::Network { tcp })
+        }
     }
 }
 
@@ -354,6 +380,7 @@ fn tcp_endpoint(section: &TransportSection) -> Result<Option<TcpEndpoint>, Sidec
     }))
 }
 
+#[cfg(unix)]
 fn unix_endpoint(section: &TransportSection) -> Result<Option<UnixEndpoint>, SidecarError> {
     let Some(path) = section.socket.as_deref() else {
         return Ok(None);
@@ -369,6 +396,7 @@ fn unix_endpoint(section: &TransportSection) -> Result<Option<UnixEndpoint>, Sid
     }))
 }
 
+#[cfg(unix)]
 fn absolute_socket(path: &Path) -> Result<(), SidecarError> {
     let traversable = path
         .components()
@@ -389,7 +417,10 @@ async fn serve(
 ) -> Result<(), SidecarError> {
     match selected {
         Selected::Stdio => serve_stdio(server, shutdown).await,
+        #[cfg(unix)]
         Selected::Network { tcp, unix } => serve_network(server, tcp, unix, shutdown).await,
+        #[cfg(not(unix))]
+        Selected::Network { tcp } => serve_network(server, tcp, shutdown).await,
     }
 }
 
@@ -410,13 +441,20 @@ async fn serve_stdio(server: mcp::Server, shutdown: CancellationToken) -> Result
 async fn serve_network(
     server: mcp::Server,
     tcp: Option<TcpEndpoint>,
-    unix: Option<UnixEndpoint>,
+    #[cfg(unix)] unix: Option<UnixEndpoint>,
     shutdown: CancellationToken,
 ) -> Result<(), SidecarError> {
     let tracker = TaskTracker::new();
     let token = shutdown.clone();
     let driver = tracker.spawn(kernel::tenancy::Scope::carry(async move {
-        drive_network(server, tcp, unix, token).await
+        drive_network(
+            server,
+            tcp,
+            #[cfg(unix)]
+            unix,
+            token,
+        )
+        .await
     }));
     let joined = join_task(&shutdown, driver).await;
     tracker.close();
@@ -428,7 +466,7 @@ async fn serve_network(
 async fn drive_network(
     server: mcp::Server,
     tcp: Option<TcpEndpoint>,
-    unix: Option<UnixEndpoint>,
+    #[cfg(unix)] unix: Option<UnixEndpoint>,
     shutdown: CancellationToken,
 ) -> Result<(), mcp::Error> {
     let mut tasks = tokio::task::JoinSet::new();
@@ -439,6 +477,7 @@ async fn drive_network(
             listen_tcp(server, endpoint, token).await
         }));
     }
+    #[cfg(unix)]
     if let Some(endpoint) = unix {
         let token = shutdown.child_token();
         tasks.spawn(kernel::tenancy::Scope::carry(async move {
@@ -493,6 +532,7 @@ async fn listen_tcp(
     mcp::transport::serve_tcp(listener, server, endpoint.bearer, shutdown).await
 }
 
+#[cfg(unix)]
 async fn listen_unix(
     server: mcp::Server,
     endpoint: UnixEndpoint,
@@ -505,6 +545,7 @@ async fn listen_unix(
     combine(transport, removed)
 }
 
+#[cfg(unix)]
 fn combine(
     served: Result<(), mcp::Error>,
     removed: Result<(), mcp::Error>,
@@ -516,6 +557,7 @@ fn combine(
     }
 }
 
+#[cfg(unix)]
 async fn remove_socket(path: &Path) -> Result<(), mcp::Error> {
     match tokio::fs::symlink_metadata(path).await {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -548,27 +590,14 @@ pub(crate) fn display_zone(env: &Environment) -> TimeZone {
         .and_then(std::ffi::OsStr::to_str)
         .map(|value| value.trim_start_matches(':').to_owned())
         .filter(|value| !value.is_empty());
-    let Some(name) = configured.or_else(zone_from_localtime) else {
-        return TimeZone::UTC;
+    let Some(name) = configured else {
+        return TimeZone::system();
     };
     match wire::time::bundled_zone(&name) {
         Ok(zone) => zone,
         Err(error) => {
             tracing::warn!("unknown time zone {name:?} ({error}) — MCP timestamps show UTC");
             TimeZone::UTC
-        }
-    }
-}
-
-fn zone_from_localtime() -> Option<String> {
-    match std::fs::read_link("/etc/localtime") {
-        Ok(target) => {
-            let (_, name) = target.to_str()?.split_once("zoneinfo/")?;
-            Some(name.to_owned())
-        }
-        Err(error) => {
-            tracing::debug!(%error, "/etc/localtime is not a zone link — MCP timestamps show UTC");
-            None
         }
     }
 }

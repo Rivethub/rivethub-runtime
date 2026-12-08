@@ -1,7 +1,6 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -158,7 +157,7 @@ pub(crate) fn sign_in(node: &Node, host: &str) -> TestResult {
             r#"{{"logins":{{"{host}":{{"access_token":"rhca_x","refresh_token":"rhcr_x","expires_at":"2099-01-01T00:00:00Z","scope":"drops:write"}}}}}}"#
         ),
     )?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    config::fs::set_private_file(&path)?;
     Ok(())
 }
 
@@ -911,7 +910,7 @@ pub(crate) fn team_login(node: &Node, host: &str) -> TestResult {
         &logins,
         format!(r#"{{"logins":{{"{host}":{{"team_token":"fay-team-token","user":"fay"}}}}}}"#),
     )?;
-    std::fs::set_permissions(&logins, std::fs::Permissions::from_mode(0o600))?;
+    config::fs::set_private_file(&logins)?;
     Ok(())
 }
 

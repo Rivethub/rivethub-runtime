@@ -1,4 +1,3 @@
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
 use kernel::memory::share::desk::BundleName;
@@ -105,6 +104,7 @@ async fn only_sanitized_bundles_are_listed_as_ready() -> TestResult {
     std::fs::write(share.join("junk.json"), "not a bundle")?;
     std::fs::write(share.join("notes.txt"), "hello")?;
     std::fs::copy(share.join("ready.json"), share.join("has space.json"))?;
+    #[cfg(unix)]
     std::os::unix::fs::symlink(share.join("ready.json"), share.join("linked.json"))?;
     assert!(share.join("ready.report.md").exists());
     assert!(share.join("flagged.review.local.json").exists());
@@ -350,7 +350,7 @@ fn logins(node: &Node, hosts: &[(&str, &str)]) -> TestResult {
         .map(|(host, login)| format!(r#""{host}":{login}"#))
         .collect();
     std::fs::write(&path, format!(r#"{{"logins":{{{}}}}}"#, entries.join(",")))?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    config::fs::set_private_file(&path)?;
     Ok(())
 }
 
@@ -503,6 +503,7 @@ fn copied(share: &std::path::Path, from: &str, to: &str) -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn review_files_that_are_links_are_refused() -> TestResult {
     let model = model().await?;

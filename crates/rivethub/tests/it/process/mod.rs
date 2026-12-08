@@ -3,18 +3,36 @@ pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 pub mod guard;
 pub mod provider;
 
+#[cfg(unix)]
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+#[cfg(unix)]
 use nix::sys::signal::Signal;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+#[cfg(unix)]
+use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 use guard::{Guarded, SpawnGuarded};
 
 pub const DEAD_POSTGRES: &str = "postgres://127.0.0.1:1/none";
+
+pub fn preserve_system_env(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        let host = config::Environment::from_process();
+        for key in ["SYSTEMROOT", "WINDIR", "SystemDrive", "TEMP", "TMP", "PATH"] {
+            if let Some(value) = host.get(key) {
+                command.env(key, value);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _: &mut Command = command;
+}
 
 pub fn provider_at(home: &Path, base: &str, extra: &str) -> String {
     format!(
@@ -38,27 +56,32 @@ pub fn write_state(home: &Path, body: &str) -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
 pub fn signal(pid: u32, signal: Signal) -> TestResult {
     nix::sys::signal::kill(nix::unistd::Pid::from_raw(i32::try_from(pid)?), signal)?;
     Ok(())
 }
 
+#[cfg(unix)]
 pub fn terminate(pid: u32) -> TestResult {
     signal(pid, Signal::SIGTERM)
 }
 
+#[cfg(unix)]
 #[derive(Debug)]
 pub struct Blackhole {
     pub address: SocketAddr,
     task: tokio::task::JoinHandle<()>,
 }
 
+#[cfg(unix)]
 impl Drop for Blackhole {
     fn drop(&mut self) {
         self.task.abort();
     }
 }
 
+#[cfg(unix)]
 pub async fn blackhole() -> TestResult<Blackhole> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     let address = listener.local_addr()?;
@@ -77,6 +100,7 @@ pub async fn blackhole() -> TestResult<Blackhole> {
 pub struct Started {
     pub child: Guarded,
     pub logs: tokio::task::JoinHandle<std::io::Result<String>>,
+    pub state_dir: Option<PathBuf>,
 }
 
 pub async fn start(mut command: Command, needles: &'static [&str]) -> TestResult<Started> {
@@ -107,20 +131,48 @@ pub async fn start(mut command: Command, needles: &'static [&str]) -> TestResult
         Ok(text)
     });
     if tokio::time::timeout(Duration::from_secs(30), ready_rx).await == Ok(Ok(())) {
-        return Ok(Started { child, logs });
+        return Ok(Started {
+            child,
+            logs,
+            state_dir: None,
+        });
     }
-    if child.try_wait()?.is_none()
-        && let Some(pid) = child.id()
-    {
-        terminate(pid)?;
+    if child.try_wait()?.is_none() {
+        #[cfg(unix)]
+        if let Some(pid) = child.id() {
+            terminate(pid)?;
+        }
+        #[cfg(not(unix))]
+        drop(child.kill().await);
     }
     let text = tokio::time::timeout(Duration::from_secs(30), logs).await???;
     Err(format!("{needles:?} did not appear: {text}").into())
 }
 
 pub async fn stop(started: Started) -> TestResult<String> {
-    let Started { mut child, logs } = started;
-    terminate(child.id().ok_or("process already stopped")?)?;
+    let Started {
+        mut child,
+        logs,
+        state_dir,
+    } = started;
+    #[cfg(unix)]
+    {
+        drop(state_dir);
+        terminate(child.id().ok_or("process already stopped")?)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let pid = child.id().ok_or("process already stopped")?;
+        if let Some(state_dir) = state_dir {
+            let marker = cli::stop_marker_path(&state_dir, pid);
+            if let Some(parent) = marker.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&marker, b"stop\n")?;
+        } else {
+            child.kill().await?;
+        }
+    }
     let status = tokio::time::timeout(Duration::from_secs(30), child.wait()).await??;
     let text = tokio::time::timeout(Duration::from_secs(30), logs).await???;
     if status.success() {

@@ -158,6 +158,15 @@ fn invoke(
 ) -> Result<std::process::Output, Box<dyn std::error::Error>> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rivethub-migrate"));
     command.args(args).env_clear();
+    #[cfg(windows)]
+    {
+        let host = config::Environment::from_process();
+        for key in ["SYSTEMROOT", "WINDIR", "SystemDrive", "TEMP", "TMP", "PATH"] {
+            if let Some(value) = host.get(key) {
+                command.env(key, value);
+            }
+        }
+    }
     for (key, value) in env {
         command.env(key, value);
     }

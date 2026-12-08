@@ -11,7 +11,7 @@ pub enum NodeError {
     #[error("the operating-system hostname could not be read")]
     Unreadable {
         #[source]
-        source: nix::errno::Errno,
+        source: std::io::Error,
     },
     #[error(transparent)]
     Config(#[from] config::ConfigError),
@@ -46,8 +46,7 @@ pub(crate) fn announce(root: &str, identity: &NodeIdentity) {
 }
 
 fn read_host_name() -> Result<String, NodeError> {
-    let raw = nix::unistd::gethostname()?;
-    let text = raw.into_string().map_err(|_| NodeError::NotUnicode)?;
+    let text = config::host_name()?;
     let trimmed = text.trim();
     if trimmed.is_empty() {
         Err(NodeError::Empty)
@@ -56,8 +55,8 @@ fn read_host_name() -> Result<String, NodeError> {
     }
 }
 
-impl From<nix::errno::Errno> for NodeError {
-    fn from(source: nix::errno::Errno) -> Self {
+impl From<std::io::Error> for NodeError {
+    fn from(source: std::io::Error) -> Self {
         Self::Unreadable { source }
     }
 }

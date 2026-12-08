@@ -477,8 +477,9 @@ mod embed_tests {
     }
 
     fn config(memory: &str) -> Result<Config, Box<dyn std::error::Error>> {
+        let workspace = if cfg!(windows) { "C:/tmp" } else { "/tmp" };
         let text = format!(
-            "runtime:\n  workspace: /tmp\n  default_agent: main\nagents:\n  main:\n    provider: p\nproviders:\n  p:\n    type: openai-compatible\n    base_url: http://127.0.0.1:9/v1\n    model: m\nmemory:\n  backend: postgres\n  postgres:\n    connection_string: postgres://u@127.0.0.1:9/db\n{memory}"
+            "runtime:\n  workspace: {workspace}\n  default_agent: main\nagents:\n  main:\n    provider: p\nproviders:\n  p:\n    type: openai-compatible\n    base_url: http://127.0.0.1:9/v1\n    model: m\nmemory:\n  backend: postgres\n  postgres:\n    connection_string: postgres://u@127.0.0.1:9/db\n{memory}"
         );
         Ok(Config::from_str(&Environment::default(), &text)?.config)
     }
@@ -541,8 +542,14 @@ mod sqlite_embed_tests {
     use super::*;
 
     fn sqlite_config(memory: &str) -> Result<Config, Box<dyn std::error::Error>> {
+        let workspace = if cfg!(windows) { "C:/tmp" } else { "/tmp" };
+        let sqlite_path = if cfg!(windows) {
+            "C:/tmp/memory.sqlite"
+        } else {
+            "/tmp/memory.sqlite"
+        };
         let text = format!(
-            "runtime:\n  workspace: /tmp\n  default_agent: main\nagents:\n  main:\n    provider: p\nproviders:\n  p:\n    type: openai-compatible\n    base_url: http://127.0.0.1:9/v1\n    model: m\nmemory:\n  backend: sqlite\n  sqlite:\n    path: /tmp/memory.sqlite\n{memory}"
+            "runtime:\n  workspace: {workspace}\n  default_agent: main\nagents:\n  main:\n    provider: p\nproviders:\n  p:\n    type: openai-compatible\n    base_url: http://127.0.0.1:9/v1\n    model: m\nmemory:\n  backend: sqlite\n  sqlite:\n    path: {sqlite_path}\n{memory}"
         );
         Ok(Config::from_str(&Environment::default(), &text)?.config)
     }
