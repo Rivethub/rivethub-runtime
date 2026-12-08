@@ -59,11 +59,11 @@ impl Node {
     }
 
     fn pid_file(&self) -> PathBuf {
-        self.path().join(".rivethub/rivethub.pid")
+        self.path().join(".rivethub").join("rivethub.pid")
     }
 
     fn log_file(&self) -> PathBuf {
-        self.path().join(".rivethub/logs/local.log")
+        self.path().join(".rivethub").join("logs").join("local.log")
     }
 
     async fn rh(&self, args: &[&str]) -> TestResult<Output> {

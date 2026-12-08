@@ -61,6 +61,7 @@ file-id = { workspace = true }
 fs4 = { workspace = true }
 netstat2 = { workspace = true }
 sysinfo = { workspace = true }
+win-custody = { workspace = true }
 
 [dev-dependencies]
 half = { workspace = true }

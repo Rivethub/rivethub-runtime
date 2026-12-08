@@ -169,8 +169,13 @@ async fn the_memory_embedder_authenticates_with_the_embed_provider_token_command
             config::MemoryBackend::Sqlite => "    path: ':memory:'\n",
             config::MemoryBackend::Postgres => "",
         };
+        let token_command = if cfg!(windows) {
+            "      - cmd\n      - /C\n      - echo\n      - minted-embed-token\n"
+        } else {
+            "      - /bin/echo\n      - minted-embed-token\n"
+        };
         let text = format!(
-            "runtime:\n  workspace: {home}\n  default_agent: main\nagents:\n  main:\n    provider: p\nproviders:\n  p:\n    type: openai-compatible\n    base_url: http://{chat}\n    model: chat-model\n    probe_models: false\n  embedder:\n    type: vllm\n    base_url: http://{embed}\n    model: served-model\n    token_command:\n      - /bin/echo\n      - minted-embed-token\nmemory:\n  backend: {backend}\n  {backend}:\n    embed_provider: embedder\n    embed_model: embedding-model\n{path}",
+            "runtime:\n  workspace: '{home}'\n  default_agent: main\nagents:\n  main:\n    provider: p\nproviders:\n  p:\n    type: openai-compatible\n    base_url: http://{chat}\n    model: chat-model\n    probe_models: false\n  embedder:\n    type: vllm\n    base_url: http://{embed}\n    model: served-model\n    token_command:\n{token_command}memory:\n  backend: {backend}\n  {backend}:\n    embed_provider: embedder\n    embed_model: embedding-model\n{path}",
             home = home.path().display(),
             chat = chat.addr,
             embed = embeddings.addr,

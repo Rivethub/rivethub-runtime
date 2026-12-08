@@ -131,7 +131,9 @@ async fn status_json_describes_a_running_node_and_the_web_app_it_can_serve() -> 
             path: Some(if cfg!(unix) {
                 home.path().join(".rivethub/web/current")
             } else {
-                config::fs::canonical_path(&home.path().join(".rivethub/web/1.0.0"))?
+                config::fs::canonical_path(
+                    &home.path().join(".rivethub").join("web").join("1.2.0"),
+                )?
             }),
             version: Some("1.2.0".to_owned()),
             min_rh_version: Some("0.1.0".to_owned()),

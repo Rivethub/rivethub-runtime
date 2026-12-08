@@ -395,7 +395,10 @@ async fn imported(ana: &Node, bundle: &Path) -> TestResult {
     std::fs::create_dir_all(ana.home.path().join("Downloads"))?;
     std::fs::copy(bundle, &downloaded)?;
     let importer = ana.server(true)?;
-    let arguments = format!(r#"{{"path":"{}"}}"#, path_text(&downloaded));
+    let arguments = format!(
+        r#"{{"path":{}}}"#,
+        serde_json::to_string(&path_text(&downloaded))?
+    );
     let (refused, reply) = call(&importer, "session_import", &arguments).await?;
     assert!(!refused, "{reply}");
     assert_eq!(

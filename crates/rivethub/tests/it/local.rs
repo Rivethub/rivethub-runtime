@@ -226,15 +226,21 @@ async fn sqlite_worker_roles_and_mcp_share_the_process() -> TestResult {
     let home = tempfile::tempdir()?;
     let port = testkit::ports::claim()?;
     let database = home.path().join(".rivethub").join("memory.sqlite");
+    #[cfg(unix)]
     let socket = home.path().join("mcp.sock");
+    #[cfg(unix)]
+    let mcp_section = format!("    socket: {}\n", socket.display());
+    #[cfg(not(unix))]
+    let mcp_port = testkit::ports::claim()?;
+    #[cfg(not(unix))]
+    let mcp_section = format!("    host: 127.0.0.1\n    port: {mcp_port}\n");
     write_state(
         home.path(),
         &provider(
             home.path(),
             &format!(
-                "memory:\n  backend: sqlite\n  sqlite:\n    path: {}\n    workers: true\n    tagging: true\ngateway:\n  host: 127.0.0.1\n  port: {port}\ntransports:\n  mcp:\n    socket: {}\n",
+                "memory:\n  backend: sqlite\n  sqlite:\n    path: '{}'\n    workers: true\n    tagging: true\ngateway:\n  host: 127.0.0.1\n  port: {port}\ntransports:\n  mcp:\n{mcp_section}",
                 database.display(),
-                socket.display()
             ),
         ),
     )?;
@@ -252,6 +258,7 @@ async fn sqlite_worker_roles_and_mcp_share_the_process() -> TestResult {
     .await?;
     let logs = stop(started).await?;
     assert!(logs.contains(SHUTDOWN_LOG), "{logs}");
+    #[cfg(unix)]
     assert!(!socket.exists(), "{logs}");
     assert!(!home.path().join(".rivethub/rivethub.pid").exists());
     Ok(())

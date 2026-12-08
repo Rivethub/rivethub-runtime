@@ -2,6 +2,7 @@ use std::fs::{DirBuilder, File, OpenOptions};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -440,6 +441,17 @@ fn spawn(env: &Environment, request: Ensure, home: &Path, logs: &Path) -> Result
     #[cfg(unix)]
     options.mode(0o600);
     let output = options.open(logs.join(LOG_FILE))?;
+    spawn_detached(executable, env, request, home, output)
+}
+
+#[cfg(not(windows))]
+fn spawn_detached(
+    executable: std::path::PathBuf,
+    env: &Environment,
+    request: Ensure,
+    home: &Path,
+    output: File,
+) -> Result<(), Error> {
     let mut command = tokio::process::Command::new(executable);
     command.arg("local");
     if let Some(port) = request.port {
@@ -460,12 +472,40 @@ fn spawn(env: &Environment, request: Ensure, home: &Path, logs: &Path) -> Result
         .stderr(output);
     #[cfg(unix)]
     command.process_group(0);
-    #[cfg(windows)]
-    {
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
-    }
     command.spawn()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn spawn_detached(
+    executable: std::path::PathBuf,
+    env: &Environment,
+    request: Ensure,
+    home: &Path,
+    output: File,
+) -> Result<(), Error> {
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    let mut launch = win_custody::Launch::new(executable);
+    launch.arg("local");
+    if let Some(port) = request.port {
+        launch.arg("--port").arg(port.to_string());
+    }
+    if request.no_lan {
+        launch.arg("--no-lan");
+    }
+    if request.no_cloud {
+        launch.arg("--no-cloud");
+    }
+    launch.env_clear();
+    for (key, value) in env.iter() {
+        launch.env(key, value);
+    }
+    launch
+        .current_dir(home)
+        .stdout(&output)
+        .stderr(&output)
+        .create_no_window(true)
+        .creation_flags(CREATE_NEW_PROCESS_GROUP);
+    let _child = launch.spawn()?;
     Ok(())
 }

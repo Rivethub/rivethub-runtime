@@ -62,7 +62,7 @@ async fn config_path_show_and_validate_use_config_ownership() {
         "Error: No config found. Write ~/.rivethub/config.yaml (rh local writes a standalone one) or set RIVETHUB_CONFIG\n"
     );
     config(&home, "");
-    let path = home.path().join(".rivethub/config.yaml");
+    let path = home.path().join(".rivethub").join("config.yaml");
     assert_eq!(
         run(&["config", "path"], &env).await.stdout,
         format!("{}\n", path.display())
@@ -140,7 +140,7 @@ async fn cancellation_is_explicit() {
 async fn config_show_resolves_substitutions_and_paths_with_spaces() {
     let home = home();
     config(&home, "");
-    let path = home.path().join(".rivethub/config.yaml");
+    let path = home.path().join(".rivethub").join("config.yaml");
     let text = std::fs::read_to_string(&path)
         .expect("config")
         .replace("/home/user/work", "'${WORKSPACE}'");
