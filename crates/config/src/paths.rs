@@ -244,8 +244,9 @@ impl NodeClaim {
         };
         #[cfg(not(windows))]
         let removed = {
+            let removed = std::fs::remove_file(&path);
             drop(self.file);
-            std::fs::remove_file(&path)
+            removed
         };
         match removed {
             Ok(()) => Ok(()),
@@ -261,6 +262,10 @@ pub fn claim_node(directory: &Path, pid: u32) -> Result<NodeClaim, StateError> {
 
 pub fn is_node_lock_held(directory: &Path) -> std::io::Result<bool> {
     state_owner::is_node_lock_held(directory)
+}
+
+pub fn node_pid_alive(directory: &Path, pid: u32) -> std::io::Result<bool> {
+    state_owner::node_pid_alive(directory, pid)
 }
 
 #[cfg(windows)]

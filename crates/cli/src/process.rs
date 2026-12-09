@@ -277,7 +277,10 @@ pub(crate) async fn status(env: &Environment) -> Result<String, Error> {
     let Some(pid) = read_pid(env).await? else {
         return Ok("RivetHub is not running (no PID file).\n".to_owned());
     };
-    if config::process_alive(pid) {
+    let state_dir = Paths::new(env)?.state_dir();
+    let alive =
+        tokio::task::spawn_blocking(move || config::node_pid_alive(&state_dir, pid)).await??;
+    if alive {
         Ok(format!(
             "RivetHub is running (PID {pid}; health unavailable).\n"
         ))

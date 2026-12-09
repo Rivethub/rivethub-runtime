@@ -211,16 +211,32 @@ impl<'a> PrivateFile<'a> {
         let bytes = fresh()?;
         let temp = path.with_extension(format!("key.{}.tmp", std::process::id()));
         let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
+        options.read(true).write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
             options.mode(OWNER_ONLY);
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            options.share_mode(0);
+        }
         let written = options
             .open(&temp)
             .map_err(|error| self.io(error))
             .and_then(|mut file| {
+                #[cfg(windows)]
+                {
+                    config::fs::set_private_file(&temp).map_err(|error| self.io(error))?;
+                    if config::fs::is_shared_file_handle(&file).map_err(|error| self.io(error))? {
+                        return Err(KeyError::Shared {
+                            name: self.name,
+                            path: temp.clone(),
+                            mode: 0,
+                        });
+                    }
+                }
                 file.write_all(&bytes).map_err(|error| self.io(error))?;
                 file.sync_all().map_err(|error| self.io(error))
             });
@@ -279,6 +295,14 @@ impl<'a> PrivateFile<'a> {
                     mode,
                 });
             }
+        }
+        #[cfg(windows)]
+        if config::fs::is_shared_file_handle(&file).map_err(|error| self.io(error))? {
+            return Err(KeyError::Shared {
+                name: self.name,
+                path: path.to_path_buf(),
+                mode: 0,
+            });
         }
         let mut found = Vec::new();
         file.take(self.cap)

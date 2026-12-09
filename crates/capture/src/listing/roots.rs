@@ -45,9 +45,6 @@ fn opencode_root(env: &Environment) -> Option<PathBuf> {
     if let Some(xdg) = setting(env, "XDG_DATA_HOME") {
         return Some(PathBuf::from(xdg).join("opencode"));
     }
-    if let Some(local) = setting(env, "LOCALAPPDATA") {
-        return Some(PathBuf::from(local).join("opencode"));
-    }
     home_dir(env, ".local/share").map(|data| data.join("opencode"))
 }
 

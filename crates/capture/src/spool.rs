@@ -198,7 +198,7 @@ impl CaptureSpool {
         }
         let ack = self.dir.join(ACK_DIR);
         fs::create_dir_all(&ack).await?;
-        config::fs::set_private_dir(&ack)?;
+        set_private_dir_async(&ack).await?;
         match fs::rename(path, chunk.ack_path(&self.dir)).await {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
@@ -427,7 +427,7 @@ impl CaptureSpool {
         })?;
         let dead = self.dead_dir();
         fs::create_dir_all(&dead).await?;
-        config::fs::set_private_dir(&dead)?;
+        set_private_dir_async(&dead).await?;
         let target = dead.join(name);
         match fs::rename(path, &target).await {
             Ok(()) => {}
@@ -446,6 +446,20 @@ fn backoff(attempts: u64) -> SignedDuration {
     SignedDuration::from_secs(seconds)
 }
 
+async fn set_private_dir_async(dir: &Path) -> Result<(), std::io::Error> {
+    let dir = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || config::fs::set_private_dir(&dir))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+async fn set_private_file_async(path: &Path) -> Result<(), std::io::Error> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || config::fs::set_private_file(&path))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
 async fn write_new(
     dir: &Path,
     body: &str,
@@ -453,12 +467,12 @@ async fn write_new(
     id: &str,
 ) -> Result<PathBuf, SpoolError> {
     fs::create_dir_all(dir).await?;
-    config::fs::set_private_dir(dir)?;
+    set_private_dir_async(dir).await?;
     let name = format!("{}-{id}{SUFFIX}", now.epoch_millis());
     let target = dir.join(&name);
     let temporary = dir.join(format!("{name}.tmp"));
     fs::write(&temporary, body).await?;
-    config::fs::set_private_file(&temporary)?;
+    set_private_file_async(&temporary).await?;
     fs::rename(&temporary, &target).await?;
     Ok(target)
 }

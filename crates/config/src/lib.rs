@@ -41,7 +41,7 @@ pub use os::{host_name, process_alive};
 pub use paths::read_node_identity;
 pub use paths::{
     ConfigLocation, NodeClaim, Paths, StateError, adopt_legacy_state, claim_node,
-    is_node_lock_held, normalize, shared_dir,
+    is_node_lock_held, node_pid_alive, normalize, shared_dir,
 };
 pub use provider::{ProviderType, RemovedProviderType};
 pub use report::{Finding, Severity, ValidationResult};

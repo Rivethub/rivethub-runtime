@@ -304,6 +304,7 @@ fn render_group(
     let line;
     let (command, args): (&str, Vec<&str>) = match style {
         CommandStyle::Argv => (rh, vec!["capture", "hook", "--harness", id]),
+        CommandStyle::Line if cfg!(windows) && id == "claude-code" => (rh, vec!["capture", "hook"]),
         CommandStyle::Line => {
             let quoted = super::shell_quote(rh).map_err(|error| config(Path::new(rh), error))?;
             line = if id == "claude-code" {

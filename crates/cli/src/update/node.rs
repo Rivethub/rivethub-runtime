@@ -124,9 +124,21 @@ async fn stop_running(_env: &Environment, pid: u32) -> Result<(), UpdateError> {
 
 #[cfg(not(unix))]
 async fn stop_running(env: &Environment, pid: u32) -> Result<(), UpdateError> {
-    process::stop(env)
+    let outcome = process::stop_detailed(env)
         .await
         .map_err(|source| failed(format!("stop PID {pid}"), source))?;
+    if matches!(
+        outcome,
+        process::StopOutcome::NoPidFile | process::StopOutcome::NotRunning
+    ) && config::process_alive(pid)
+    {
+        return Err(failed(
+            format!("stop PID {pid}"),
+            Error::Signal(std::io::Error::other(
+                "node process identity could not be verified for shutdown",
+            )),
+        ));
+    }
     Ok(())
 }
 

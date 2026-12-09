@@ -409,8 +409,8 @@ mod tests {
             assert!(!super::is_displaced_name(rejected, &targets), "{rejected}");
         }
         assert!(!super::is_displaced_name(
-            "rh.displaced.1.0.exe",
-            &["rh.displaced.1.0.exe", "rivethub-migrate.exe"]
+            "rh.exe.displaced.1.0",
+            &["rh.exe", "rh.exe.displaced.1.0"]
         ));
     }
 }

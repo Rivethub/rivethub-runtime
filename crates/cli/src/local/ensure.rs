@@ -417,11 +417,16 @@ fn lock(run: &Path) -> Result<Option<File>, Error> {
     #[cfg(unix)]
     dir.mode(0o700);
     dir.create(run)?;
+    #[cfg(windows)]
+    config::fs::set_private_dir(run)?;
+    let lock_path = run.join(LOCK_FILE);
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     options.mode(0o600);
-    let file = options.open(run.join(LOCK_FILE))?;
+    let file = options.open(&lock_path)?;
+    #[cfg(windows)]
+    config::fs::set_private_file(&lock_path)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
@@ -436,11 +441,16 @@ fn spawn(env: &Environment, request: Ensure, home: &Path, logs: &Path) -> Result
     #[cfg(unix)]
     dir.mode(0o700);
     dir.create(logs)?;
+    #[cfg(windows)]
+    config::fs::set_private_dir(logs)?;
+    let log_path = logs.join(LOG_FILE);
     let mut options = OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
     options.mode(0o600);
-    let output = options.open(logs.join(LOG_FILE))?;
+    let output = options.open(&log_path)?;
+    #[cfg(windows)]
+    config::fs::set_private_file(&log_path)?;
     spawn_detached(executable, env, request, home, output)
 }
 

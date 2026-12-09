@@ -35,36 +35,25 @@ pub(super) fn shell_quote(value: &str) -> Result<String, String> {
     if value.contains('\0') {
         return Err("argument contains a NUL byte".to_owned());
     }
-    if !value.is_empty()
-        && !value.chars().any(|ch| {
-            ch.is_whitespace() || matches!(ch, '"' | '&' | '|' | '<' | '>' | '^' | '%' | '(' | ')')
+    let normalized = value.replace('\\', "/");
+    if !normalized.is_empty()
+        && !normalized.chars().any(|ch| {
+            ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '"' | '\'' | '&' | '|' | '<' | '>' | '^' | '%' | '(' | ')'
+                )
         })
     {
-        return Ok(value.to_owned());
+        return Ok(normalized);
     }
-    let mut out = String::with_capacity(value.len() + 2);
+    let mut out = String::with_capacity(normalized.len() + 2);
     out.push('"');
-    let mut backslashes = 0usize;
-    for ch in value.chars() {
-        if ch == '\\' {
-            backslashes += 1;
-        } else if ch == '"' {
-            for _ in 0..backslashes * 2 {
-                out.push('\\');
-            }
-            backslashes = 0;
+    for ch in normalized.chars() {
+        if ch == '"' {
             out.push('\\');
-            out.push('"');
-        } else {
-            for _ in 0..backslashes {
-                out.push('\\');
-            }
-            backslashes = 0;
-            out.push(ch);
         }
-    }
-    for _ in 0..backslashes * 2 {
-        out.push('\\');
+        out.push(ch);
     }
     out.push('"');
     Ok(out)

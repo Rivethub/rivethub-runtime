@@ -157,14 +157,18 @@ pub(super) fn claim(directory: &Path, pid: u32) -> Result<NodeClaim, StateError>
         Err(error) => return Err(error),
     };
     drop(other_locks);
-    verify_windows_pid_claimable(&pid_path, pid)?;
+    verify_windows_pid_claimable(directory, &pid_path, pid)?;
     write_windows_private_staged(&pid_path, &format!("{pid}\n"))?;
     write_windows_identity(&identity_path, pid)?;
     Ok(NodeClaim::hold(lock_file, pid_path, identity_path))
 }
 
 #[cfg(windows)]
-fn verify_windows_pid_claimable(pid_path: &Path, pid: u32) -> Result<(), StateError> {
+fn verify_windows_pid_claimable(
+    directory: &Path,
+    pid_path: &Path,
+    pid: u32,
+) -> Result<(), StateError> {
     let mut file = match open_no_follow(pid_path, OpenOptions::new().read(true)) {
         Ok(file) => file,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -174,7 +178,46 @@ fn verify_windows_pid_claimable(pid_path: &Path, pid: u32) -> Result<(), StateEr
     match owner_state(pid_path, &text)? {
         OwnerState::Empty | OwnerState::Stale => Ok(()),
         OwnerState::Live(owner) if owner == pid => Ok(()),
-        OwnerState::Live(owner) => Err(StateError::AlreadyRunning { pid: owner }),
+        OwnerState::Live(owner) => {
+            if windows_pid_matches_live_node(directory, owner)
+                .map_err(|source| inspect(pid_path, source))?
+            {
+                Err(StateError::AlreadyRunning { pid: owner })
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_pid_matches_live_node(directory: &Path, pid: u32) -> std::io::Result<bool> {
+    let Some((recorded_pid, recorded_created)) = read_node_identity(directory)? else {
+        return Ok(true);
+    };
+    if recorded_pid != pid {
+        return Ok(true);
+    }
+    match win_custody::Process::open(pid, win_custody::ProcessAccess::QueryLimited)
+        .and_then(|process| process.creation_time())
+    {
+        Ok(live_created) => Ok(live_created == recorded_created),
+        Err(_) => Ok(false),
+    }
+}
+
+#[cfg_attr(not(windows), expect(clippy::unnecessary_wraps, unused_variables))]
+pub(super) fn node_pid_alive(directory: &Path, pid: u32) -> std::io::Result<bool> {
+    if !crate::process_alive(pid) {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    {
+        windows_pid_matches_live_node(directory, pid)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(true)
     }
 }
 
@@ -400,7 +443,13 @@ fn check_windows_with_lock(
                 .map_err(|source| inspect(&path, source))?;
             let text = read_text(&mut file, &path)?;
             match owner_state(&path, &text)? {
-                OwnerState::Live(pid) => return Err(StateError::LiveOwner { path, pid }),
+                OwnerState::Live(pid) => {
+                    if windows_pid_matches_live_node(directory, pid)
+                        .map_err(|source| inspect(&path, source))?
+                    {
+                        return Err(StateError::LiveOwner { path, pid });
+                    }
+                }
                 OwnerState::Stale => {}
                 OwnerState::Empty => return Err(StateError::InvalidOwner { path }),
             }

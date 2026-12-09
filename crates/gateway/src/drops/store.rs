@@ -3,7 +3,7 @@ use jiff::Timestamp;
 use std::collections::HashSet;
 use std::io::{ErrorKind, Seek as _};
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -16,8 +16,12 @@ use tokio::io::AsyncWriteExt as _;
 
 use super::{AGE_HEADER, DropId, DropsConfig, OpenError};
 use crate::tenancy::UserId;
+#[cfg(unix)]
+use fs::nofollow;
+use fs::{check_root, digest, logged, open_private_new, remove, unlink};
 use index::{Entry, Fate, Index};
 
+mod fs;
 mod index;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -136,84 +140,6 @@ impl Drop for Reservation<'_> {
     }
 }
 
-fn logged(op: &'static str, error: &std::io::Error) {
-    tracing::warn!(op, kind = ?error.kind(), "drop file operation failed");
-}
-
-fn unlink(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
-}
-
-fn remove(path: &Path, op: &'static str) {
-    if let Err(error) = unlink(path) {
-        logged(op, &error);
-    }
-}
-
-#[cfg(unix)]
-fn nofollow() -> i32 {
-    nix::fcntl::OFlag::O_NOFOLLOW.bits()
-}
-
-fn private_create_options() -> tokio::fs::OpenOptions {
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600).custom_flags(nofollow());
-    options
-}
-
-fn digest(file: &mut std::fs::File) -> std::io::Result<(u64, String)> {
-    let mut hasher = Hashing(Sha256::new());
-    let total = std::io::copy(file, &mut hasher)?;
-    Ok((total, hex::encode(hasher.0.finalize())))
-}
-
-struct Hashing(Sha256);
-
-impl std::io::Write for Hashing {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn check_root(root: &Path) -> Result<(), OpenError> {
-    let failed = |source: std::io::Error| OpenError::Io {
-        path: root.to_path_buf(),
-        source,
-    };
-    let meta = std::fs::symlink_metadata(root).map_err(failed)?;
-    let unsafe_root = |rule: &'static str| OpenError::Unsafe {
-        path: root.to_path_buf(),
-        rule,
-    };
-    if !meta.file_type().is_dir() {
-        return Err(unsafe_root(
-            "must be a real directory, not a symlink or a file",
-        ));
-    }
-    #[cfg(unix)]
-    {
-        if meta.uid() != nix::unistd::geteuid().as_raw() {
-            return Err(unsafe_root("must be owned by the user rh runs as"));
-        }
-        if meta.mode() & 0o077 != 0 {
-            return Err(unsafe_root(
-                "must give no access to group or others (mode 0700)",
-            ));
-        }
-    }
-    Ok(())
-}
-
 impl Store {
     pub(crate) fn attach(root: &Path) -> Result<Self, OpenError> {
         check_root(root)?;
@@ -231,11 +157,17 @@ impl Store {
             path: root.clone(),
             source,
         };
+        #[cfg(windows)]
+        let existed = root.symlink_metadata().is_ok();
         let mut dir = std::fs::DirBuilder::new();
         dir.recursive(true);
         #[cfg(unix)]
         dir.mode(0o700);
         dir.create(root).map_err(failed)?;
+        #[cfg(windows)]
+        if !existed {
+            config::fs::set_private_dir(root).map_err(failed)?;
+        }
         check_root(root)?;
         let store = Self {
             root: root.clone(),
@@ -367,9 +299,7 @@ impl Store {
         S: Stream<Item = Result<Bytes, axum::Error>> + Unpin,
     {
         let id = reservation.id.clone();
-        let mut file = private_create_options()
-            .open(self.path(&id, Part::Body))
-            .await?;
+        let mut file = open_private_new(&self.path(&id, Part::Body)).await?;
         let mut hasher = Sha256::new();
         let mut total: u64 = 0;
         let mut header: usize = 0;
@@ -407,9 +337,7 @@ impl Store {
             expires_at,
         };
         let text = serde_json::to_vec(&record).map_err(std::io::Error::other)?;
-        let mut draft = private_create_options()
-            .open(self.path(&id, Part::RecordDraft))
-            .await?;
+        let mut draft = open_private_new(&self.path(&id, Part::RecordDraft)).await?;
         draft.write_all(&text).await?;
         draft.sync_all().await?;
         drop(draft);

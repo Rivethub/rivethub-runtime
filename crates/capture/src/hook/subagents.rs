@@ -114,7 +114,10 @@ impl Captured {
         };
         if let Some(dir) = file.parent() {
             tokio::fs::create_dir_all(dir).await?;
-            config::fs::set_private_dir(dir)?;
+            let dir = dir.to_path_buf();
+            tokio::task::spawn_blocking(move || config::fs::set_private_dir(&dir))
+                .await
+                .map_err(std::io::Error::other)??;
         }
         tokio::fs::write(file, bytes.to_string()).await
     }

@@ -70,9 +70,10 @@ impl PendingPrompts {
 
     async fn lock(&self, native: &str) -> std::io::Result<Locked> {
         tokio::fs::create_dir_all(&self.dir).await?;
-        config::fs::set_private_dir(&self.dir)?;
+        let dir = self.dir.clone();
         let path = self.dir.join(format!("{native}.lock"));
         tokio::task::spawn_blocking(move || {
+            config::fs::set_private_dir(&dir)?;
             let file = std::fs::OpenOptions::new()
                 .create(true)
                 .truncate(false)

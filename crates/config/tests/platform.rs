@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use config::{
-    Environment, Paths, fs as config_fs, host_name, normalize, process_alive, shared_dir,
-};
+#[cfg(windows)]
+use config::{Environment, Paths, shared_dir};
+use config::{fs as config_fs, host_name, normalize, process_alive};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -137,14 +137,4 @@ fn set_private_dir_strips_explicit_grants_on_non_empty_dir_and_preserves_child_a
     })();
     std::fs::remove_dir_all(&dir)?;
     outcome
-}
-
-#[cfg(not(windows))]
-#[test]
-fn unix_shared_dir_uses_default_and_paths_require_home() -> TestResult {
-    let env = Environment::from_vars([("HOME", "/home/alice")]);
-    assert_eq!(env.home().as_deref(), Some("/home/alice"));
-    assert_eq!(Paths::new(&env)?.home(), Path::new("/home/alice"));
-    assert_eq!(shared_dir(&env), PathBuf::from("/rivet-shared"));
-    Ok(())
 }

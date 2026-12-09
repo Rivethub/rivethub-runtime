@@ -1,9 +1,12 @@
-use std::fs::File;
-use std::io;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+static PRIVATE_STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(unix)]
 pub fn sync_dir(path: &Path) -> io::Result<()> {
@@ -67,6 +70,63 @@ pub fn is_shared_file(path: &Path) -> io::Result<bool> {
     is_shared_file_handle(&file)
 }
 
+#[cfg(unix)]
+pub fn is_shared_dir(path: &Path) -> io::Result<bool> {
+    let mode = std::fs::symlink_metadata(path)?.permissions().mode() & 0o777;
+    Ok(mode & 0o077 != 0)
+}
+
+#[cfg(windows)]
+pub fn is_shared_dir(path: &Path) -> io::Result<bool> {
+    windows_acl::is_shared_dir(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn is_shared_dir(_path: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
+pub fn write_private_file_staged(destination: &Path, bytes: &[u8]) -> io::Result<()> {
+    let seq = PRIVATE_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut staged_os = destination.as_os_str().to_os_string();
+    staged_os.push(format!(".{}.{seq}.tmp", std::process::id()));
+    let staged = PathBuf::from(staged_os);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.share_mode(0);
+    }
+    let mut file = options.open(&staged)?;
+    let outcome = (|| -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            set_private_file(&staged)?;
+            if is_shared_file_handle(&file)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "staged file retained shared Windows ACL",
+                ));
+            }
+        }
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(error) = outcome {
+        drop(std::fs::remove_file(&staged));
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&staged, destination) {
+        drop(std::fs::remove_file(&staged));
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub fn canonical_path(path: &Path) -> io::Result<PathBuf> {
     dunce::canonicalize(path)
 }
@@ -115,6 +175,9 @@ mod windows_acl {
 
     fn restrict_non_empty_dir(path: &Path, sid: &str) -> io::Result<()> {
         let canonical = super::canonical_path(path)?;
+        if !is_shared_dir(&canonical)? {
+            return Ok(());
+        }
         let parent = canonical.parent().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -176,17 +239,21 @@ mod windows_acl {
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
-        let dir_handle = OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(&canonical)?;
-        if is_shared_handle(&dir_handle)? {
+        if is_shared_dir(&canonical)? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "directory retained shared Windows ACL or unexpected owner after restriction",
             ));
         }
         Ok(())
+    }
+
+    pub(super) fn is_shared_dir(path: &Path) -> io::Result<bool> {
+        let dir_handle = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        is_shared_handle(&dir_handle)
     }
 
     fn icacls_exe() -> PathBuf {
