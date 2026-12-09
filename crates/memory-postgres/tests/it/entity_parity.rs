@@ -141,6 +141,15 @@ async fn entity_restating_a_fact_is_idempotent(pool: PgPool) -> TestResult {
 }
 
 #[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn entity_facts_from_sessions_outside_the_harnesses(pool: PgPool) -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let store = PostgresMemory::new(pool).with_wiki_directory(directory.path().to_path_buf());
+    Scope::Maintenance
+        .run(entities::rewrite::facts_from_sessions_outside_the_harnesses(&store))
+        .await
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
 async fn entity_transcript_sources_and_window(pool: PgPool) -> TestResult {
     let directory = tempfile::tempdir()?;
     let store = PostgresMemory::new(pool).with_wiki_directory(directory.path().to_path_buf());

@@ -30,7 +30,7 @@ use wire::gateway::topics::PlacedBy;
 use wire::gateway::topics::PlacementReply;
 use wire::gateway::topics::TopicList;
 use wire::gateway::topics::TopicRecord;
-use wire::session_id::SessionId;
+use wire::session_id::SessionKey;
 use wire::time::TimestampFormat as _;
 
 use super::Api;
@@ -82,7 +82,7 @@ async fn said(
         key: FactKey::new(key)?,
         value: FactValue::new(value)?,
         said: Said::Writer {
-            session: session.parse::<SessionId>()?,
+            session: session.parse::<SessionKey>()?,
             summary: api.writer_summary(session).await?,
             evidence: Evidence::quote(words),
             settled: false,

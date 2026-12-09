@@ -18,7 +18,7 @@ use sqlx::PgConnection;
 use sqlx::Postgres;
 use sqlx::Transaction;
 use uuid::Uuid;
-use wire::session_id::SessionId;
+use wire::session_id::SessionKey;
 
 use crate::facts;
 
@@ -92,7 +92,7 @@ pub(super) async fn assert_snapshot(
     #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
     let by = Owner::new(owner.to_owned()).ok();
     let now = Timestamp::now();
-    let mut sessions: HashMap<Uuid, SessionId> = HashMap::new();
+    let mut sessions: HashMap<Uuid, SessionKey> = HashMap::new();
     for fact in snapshot {
         #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
         let Ok(key) = FactKey::new(&fact.attribute) else {
@@ -181,9 +181,9 @@ async fn same_claim(
 async fn session_for(
     conn: &mut PgConnection,
     summary: Uuid,
-) -> Result<SessionId, EntityStoreError> {
-    let key: Option<String> = sqlx::query_scalar(
-        "SELECT c.session_key
+) -> Result<SessionKey, EntityStoreError> {
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT c.channel, c.session_key
            FROM rh_summaries s
            JOIN rh_conversations c ON c.id = s.conversation_id
           WHERE s.id = $1",
@@ -192,16 +192,20 @@ async fn session_for(
     .fetch_optional(&mut *conn)
     .await
     .map_err(query_error)?;
-    let Some(key) = key.filter(|key| !key.is_empty()) else {
+    let Some((channel, Some(key))) =
+        row.filter(|(_, key)| key.as_deref().is_some_and(|key| !key.is_empty()))
+    else {
         return Err(EntityStoreError::Query(Box::new(std::io::Error::other(
             format!("summary {summary} has no session"),
         ))));
     };
-    key.parse::<SessionId>().map_err(|error| {
-        EntityStoreError::Query(Box::new(std::io::Error::other(format!(
-            "summary {summary} session is not a session id: {error}"
-        ))))
-    })
+    kernel::filing::session_key(channel.as_deref(), &key)
+        .parse::<SessionKey>()
+        .map_err(|error| {
+            EntityStoreError::Query(Box::new(std::io::Error::other(format!(
+                "summary {summary} session is not a session key: {error}"
+            ))))
+        })
 }
 
 fn clipped_value(text: &str) -> Option<FactValue> {

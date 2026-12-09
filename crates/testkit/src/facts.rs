@@ -15,7 +15,7 @@ use kernel::topics::TopicKind;
 use kernel::topics::TopicName;
 use kernel::topics::TopicStore;
 use uuid::Uuid;
-use wire::session_id::SessionId;
+use wire::session_id::SessionKey;
 
 use crate::topics::Outcome;
 use crate::topics::at;
@@ -59,7 +59,7 @@ fn writer(
     entity: &Topic,
     key: &str,
     value: &str,
-    from: &SessionId,
+    from: &SessionKey,
     summary: Uuid,
     minute: u32,
 ) -> Result<NewClaim, Box<dyn std::error::Error>> {
@@ -121,9 +121,10 @@ where
 {
     let host = entity(store, "web01", "Hosts").await?;
     let person = entity(store, "Ana", "People").await?;
-    let (first, second) = (session(FIRST)?, session(SECOND)?);
-    let one = summarized(store, &first, "Set up web01").await?;
-    let two = summarized(store, &second, "Check web01 again").await?;
+    let first = SessionKey::from(session(FIRST)?);
+    let second = SessionKey::from(session(SECOND)?);
+    let one = summarized(store, first.as_str(), "Set up web01").await?;
+    let two = summarized(store, second.as_str(), "Check web01 again").await?;
     store
         .assert_facts(&[
             writer(&host, "OS", "Ubuntu 22.04", &first, one, 0)?,
@@ -184,7 +185,7 @@ where
     let mut stored = store.session_links().await?;
     stored.sort();
     same("sessions link entities", stored, links)?;
-    let missing = session("00000000-0000-4000-8000-0000000000f3")?;
+    let missing = SessionKey::from(session("00000000-0000-4000-8000-0000000000f3")?);
     let sessions = store.fact_sessions(&[first.clone(), missing]).await?;
     same(
         "a captured session has its title and messages",
@@ -201,7 +202,7 @@ async fn merged_and_deleted<S>(
     store: &S,
     host: &Topic,
     os: &FactState,
-    second: &SessionId,
+    second: &SessionKey,
     two: Uuid,
 ) -> Outcome
 where
@@ -235,11 +236,10 @@ where
 
 pub(crate) async fn summarized<S: MemoryStore + SummaryStore>(
     store: &S,
-    session: &SessionId,
+    session: &str,
     text: &str,
 ) -> Result<Uuid, Box<dyn std::error::Error>> {
-    let conversation_id =
-        crate::filing::capture(store, session.as_str(), "claude-code", text, None).await?;
+    let conversation_id = crate::filing::capture(store, session, "claude-code", text, None).await?;
     let id = Uuid::new_v4();
     store
         .write_summary(NewSummary {

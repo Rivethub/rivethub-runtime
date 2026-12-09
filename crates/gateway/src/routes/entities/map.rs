@@ -13,14 +13,14 @@ use wire::gateway::entities::FactPrevious;
 use wire::gateway::entities::FactSource;
 use wire::gateway::entities::SessionMention;
 use wire::gateway::entities::TimelineEntry;
-use wire::session_id::SessionId;
+use wire::session_id::SessionKey;
 
 use crate::error::ApiError;
 
 #[derive(Default)]
 pub(crate) struct Titles {
-    names: BTreeMap<SessionId, String>,
-    imported: BTreeMap<SessionId, Provenance>,
+    names: BTreeMap<SessionKey, String>,
+    imported: BTreeMap<SessionKey, Provenance>,
 }
 
 impl Titles {
@@ -39,7 +39,7 @@ impl Titles {
         titles
     }
 
-    fn label(&self, session: &SessionId) -> String {
+    fn label(&self, session: &SessionKey) -> String {
         let title = self
             .names
             .get(session)
@@ -68,7 +68,7 @@ pub(crate) fn error(error: FactError) -> ApiError {
     }
 }
 
-pub(crate) fn mention(session: &SessionId, titles: &Titles) -> SessionMention {
+pub(crate) fn mention(session: &SessionKey, titles: &Titles) -> SessionMention {
     SessionMention {
         id: session.clone(),
         title: titles.label(session),

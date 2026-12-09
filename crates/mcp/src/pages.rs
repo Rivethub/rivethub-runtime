@@ -32,7 +32,10 @@ impl Pages {
     }
 
     pub(crate) fn session(&self, id: &str) -> Option<String> {
-        if id.parse::<SessionKey>().is_ok() {
+        if matches!(
+            id.parse::<SessionKey>(),
+            Ok(SessionKey::Harness(_) | SessionKey::Import(_))
+        ) {
             Some(self.page("sessions", id))
         } else {
             None
