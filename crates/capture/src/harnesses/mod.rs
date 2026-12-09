@@ -23,6 +23,14 @@ pub use registry::spec;
 pub use service::HarnessSetupService;
 pub use service::SetupChange;
 
+pub(super) fn powershell_quote(value: &str) -> Result<String, String> {
+    if value.contains(['\0', '\n', '\r']) {
+        return Err("argument contains an unsupported control character".to_owned());
+    }
+    let escaped = value.replace('\'', "''");
+    Ok(format!("'{escaped}'"))
+}
+
 #[cfg(not(windows))]
 pub(super) fn shell_quote(value: &str) -> Result<String, String> {
     shlex::try_quote(value)

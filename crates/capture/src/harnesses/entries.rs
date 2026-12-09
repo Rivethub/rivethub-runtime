@@ -115,25 +115,14 @@ pub(super) struct HookCommand {
 }
 
 impl HookCommand {
+    pub(super) fn invocation(&self) -> String {
+        let mut parts: Vec<&str> = self.command.as_deref().into_iter().collect();
+        parts.extend(self.args.iter().map(String::as_str));
+        parts.join(" ")
+    }
+
     pub(super) fn capture_harness(&self) -> Option<String> {
-        if self.args.is_empty() {
-            return self.command.as_deref().and_then(capture_hook_harness);
-        }
-        let binary = self.command.as_deref()?;
-        if !is_rh(binary) {
-            return None;
-        }
-        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
-        match args.as_slice() {
-            ["capture", "hook", rest @ ..] => {
-                let named = rest
-                    .windows(2)
-                    .find(|pair| matches!(pair, [flag, _] if *flag == "--harness"))
-                    .and_then(|pair| pair.get(1).copied());
-                Some(named.unwrap_or("claude-code").to_owned())
-            }
-            _ => None,
-        }
+        capture_hook_harness(&self.invocation())
     }
 }
 
@@ -262,5 +251,23 @@ mod tests {
             args: vec!["capture".to_owned(), "hook".to_owned()],
         };
         assert_eq!(other.capture_harness(), None);
+
+        let wrapped = HookCommand {
+            command: Some("sh".to_owned()),
+            args: vec![
+                "-c".to_owned(),
+                "exec /opt/rh/bin/rh capture hook".to_owned(),
+            ],
+        };
+        assert_eq!(wrapped.capture_harness().as_deref(), Some("claude-code"));
+
+        #[cfg(windows)]
+        {
+            let win_spaced = HookCommand {
+                command: Some(r"C:\Program Files\RivetHub\rh.exe".to_owned()),
+                args: vec!["capture".to_owned(), "hook".to_owned()],
+            };
+            assert_eq!(win_spaced.capture_harness().as_deref(), Some("claude-code"));
+        }
     }
 }
