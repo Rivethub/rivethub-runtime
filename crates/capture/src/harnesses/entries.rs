@@ -155,6 +155,9 @@ fn is_rh(word: &str) -> bool {
 }
 
 pub(super) fn capture_hook_harness(text: &str) -> Option<String> {
+    if text.trim_start().starts_with('#') {
+        return None;
+    }
     let words = words(text);
     let at = words.windows(3).position(
         |triple| matches!(triple, [binary, capture, hook] if is_rh(binary) && capture == "capture" && hook == "hook"),
@@ -172,20 +175,7 @@ fn has_shell_operator(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(
             c,
-            ';' | '&'
-                | '|'
-                | '<'
-                | '>'
-                | '('
-                | ')'
-                | '`'
-                | '$'
-                | '%'
-                | '#'
-                | '\n'
-                | '\r'
-                | '\''
-                | '"'
+            ';' | '&' | '|' | '<' | '>' | '(' | ')' | '`' | '$' | '%' | '\n' | '\r' | '\'' | '"'
         )
     })
 }
@@ -193,21 +183,27 @@ fn has_shell_operator(text: &str) -> bool {
 #[cfg(any(windows, test))]
 fn standalone_shell_capture_harness(command: &str) -> Option<&str> {
     let trimmed = command.trim();
+    if trimmed.contains(['\n', '\r']) {
+        return None;
+    }
     let (exe, after) = if let Some(rest) = trimmed.strip_prefix('"') {
         let (exe, after) = rest.split_once('"')?;
-        if !after.starts_with(char::is_whitespace) || exe.contains(['$', '`', '%', '\n', '\r']) {
+        if !after.starts_with(char::is_whitespace) || exe.contains(['$', '`', '%']) {
             return None;
         }
         (exe, after)
     } else if let Some(rest) = trimmed.strip_prefix('\'') {
         let (exe, after) = rest.split_once('\'')?;
-        if !after.starts_with(char::is_whitespace) || exe.contains(['$', '`', '%', '\n', '\r']) {
+        if !after.starts_with(char::is_whitespace) || exe.contains(['$', '`', '%']) {
             return None;
         }
         (exe, after)
     } else {
         let (exe, after) = trimmed.split_once(char::is_whitespace)?;
-        if exe.starts_with('~') || has_shell_operator(exe) {
+        if exe.starts_with(['#', '~'])
+            || has_shell_operator(exe)
+            || exe.contains(['=', '*', '?', '[', '{'])
+        {
             return None;
         }
         (exe, after)
@@ -218,7 +214,7 @@ fn standalone_shell_capture_harness(command: &str) -> Option<&str> {
     let tail: Vec<&str> = after.split_whitespace().collect();
     match tail.as_slice() {
         ["capture", "hook"] => Some("claude-code"),
-        ["capture", "hook", "--harness", named] => Some(named),
+        ["capture", "hook", "--harness", named] if !named.starts_with('#') => Some(named),
         _ => None,
     }
 }
@@ -290,12 +286,21 @@ mod tests {
             Some("codex")
         );
         assert_eq!(capture_hook_harness("other capture hook"), None);
+        assert_eq!(capture_hook_harness("#/c/Tools/rh capture hook"), None);
+        assert_eq!(
+            capture_hook_harness("/x/Tools#1/rh capture hook").as_deref(),
+            Some("claude-code")
+        );
     }
 
     #[test]
     fn standalone_legacy_shell_capture_rejects_user_wrapped_commands() {
         assert_eq!(
             standalone_shell_capture_harness("/home/u/.local/bin/rh capture hook"),
+            Some("claude-code")
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("/x/Tools#1/rh capture hook"),
             Some("claude-code")
         );
         assert_eq!(
@@ -319,6 +324,10 @@ mod tests {
             None
         );
         assert_eq!(
+            standalone_shell_capture_harness("FOO=/x/rh capture hook"),
+            None
+        );
+        assert_eq!(
             standalone_shell_capture_harness("/x/rh capture hook --extra"),
             None
         );
@@ -334,7 +343,19 @@ mod tests {
             None
         );
         assert_eq!(
+            standalone_shell_capture_harness("~/bin/rh capture hook"),
+            None
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("%LOCALAPPDATA%/rh capture hook"),
+            None
+        );
+        assert_eq!(
             standalone_shell_capture_harness("\"%LOCALAPPDATA%/rh\" capture hook"),
+            None
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("/x/rh\ncapture hook"),
             None
         );
     }
