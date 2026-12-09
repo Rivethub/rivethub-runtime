@@ -141,9 +141,12 @@ jobs:
           archive="release/rh-$RELEASE_VERSION-$TARGET.tar.gz"
           test "$(tar -tzf "$archive" | tr -d '\r' | sort | paste -sd ' ' -)" = "LICENSE rh${exe} rivethub-migrate${exe}"
           smoke="$RUNNER_TEMP/smoke"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            smoke=$(cygpath -u "$RUNNER_TEMP/smoke")
+          fi
           mkdir -p "$smoke/home/.rivethub"
           tar -xzf "$archive" -C "$smoke"
-          expected="RivetHub v$RELEASE_VERSION ($(git rev-parse --short HEAD))"
+          expected="RivetHub v$RELEASE_VERSION ($(git rev-parse --short HEAD | tr -d '\r'))"
           actual=$("$smoke/rh${exe}" version | tr -d '\r')
           if [[ "$actual" != "$expected" ]]; then
             echo "::error::rh version printed '$actual', expected '$expected'"
