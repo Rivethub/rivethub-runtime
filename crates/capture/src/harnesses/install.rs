@@ -367,10 +367,24 @@ fn connect_hooks(
     let target = locator
         .target(file)
         .ok_or_else(|| config(Path::new(""), "no home directory to write to"))?;
-    let found = satisfied(&hook_files(&target, style)?, events, id)?;
     let before = read_optional(&target)?;
+    let (mut text, migrated_legacy) =
+        strip_legacy_windows_hooks(&target, id, events, before.clone().unwrap_or_default())?;
+    let found = if migrated_legacy {
+        let doc = parse_hooks(&target, &text)?;
+        events
+            .iter()
+            .filter(|event| {
+                doc.hooks
+                    .get(event.name)
+                    .is_some_and(|groups| groups.iter().any(|group| group.runs_capture(id)))
+            })
+            .map(|event| event.name)
+            .collect()
+    } else {
+        satisfied(&hook_files(&target, style)?, events, id)?
+    };
     let rh = rh.to_string_lossy();
-    let mut text = before.clone().unwrap_or_default();
     for event in events.iter().filter(|event| !found.contains(&event.name)) {
         let group = render_group(*event, style, &rh, id, timeout)?;
         text = json_edit::push_element(&text, &["hooks", event.name], &group)
@@ -387,6 +401,46 @@ fn connect_hooks(
         before,
         after: Some(text),
     }])
+}
+
+#[cfg(windows)]
+fn strip_legacy_windows_hooks(
+    target: &Path,
+    id: &str,
+    events: &[HookEvent],
+    mut text: String,
+) -> Result<(String, bool), SetupError> {
+    if id != "claude-code" || text.is_empty() {
+        return Ok((text, false));
+    }
+    let doc = parse_hooks(target, &text)?;
+    let mut changed = false;
+    for event in events {
+        if doc
+            .hooks
+            .get(event.name)
+            .is_some_and(|groups| groups.iter().any(|group| group.is_legacy_shell_capture(id)))
+        {
+            text = json_edit::remove_elements(&text, &["hooks", event.name], |raw| {
+                serde_json::from_str::<HookGroup>(raw)
+                    .is_ok_and(|group| group.is_legacy_shell_capture(id))
+            })
+            .map_err(|error| config(target, error.to_string()))?;
+            changed = true;
+        }
+    }
+    Ok((text, changed))
+}
+
+#[cfg(not(windows))]
+#[expect(clippy::unnecessary_wraps)]
+fn strip_legacy_windows_hooks(
+    _target: &Path,
+    _id: &str,
+    _events: &[HookEvent],
+    text: String,
+) -> Result<(String, bool), SetupError> {
+    Ok((text, false))
 }
 
 fn opencode_template(locator: &Locator) -> Result<String, SetupError> {

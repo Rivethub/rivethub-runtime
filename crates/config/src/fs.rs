@@ -1,4 +1,6 @@
+use std::collections::hash_map::RandomState;
 use std::fs::{File, OpenOptions};
+use std::hash::BuildHasher as _;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -88,8 +90,9 @@ pub fn is_shared_dir(_path: &Path) -> io::Result<bool> {
 
 pub fn write_private_file_staged(destination: &Path, bytes: &[u8]) -> io::Result<()> {
     let seq = PRIVATE_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nonce = RandomState::new().hash_one((std::process::id(), seq));
     let mut staged_os = destination.as_os_str().to_os_string();
-    staged_os.push(format!(".{}.{seq}.tmp", std::process::id()));
+    staged_os.push(format!(".{}.{seq}-{nonce:016x}.tmp", std::process::id()));
     let staged = PathBuf::from(staged_os);
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);

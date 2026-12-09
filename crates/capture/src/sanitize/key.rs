@@ -42,7 +42,16 @@ pub enum KeyError {
     Random { name: &'static str, reason: String },
     #[error("the {name} {path} is not a regular file; move it aside to make a new one")]
     NotRegular { name: &'static str, path: PathBuf },
-    #[error("the {name} {path} is readable by other users (mode {mode:o}); run chmod 600 on it")]
+    #[cfg_attr(
+        windows,
+        error(
+            "the {name} {path} is accessible to other users; restrict its Windows ACL to the current user"
+        )
+    )]
+    #[cfg_attr(
+        not(windows),
+        error("the {name} {path} is readable by other users (mode {mode:o}); run chmod 600 on it")
+    )]
     Shared {
         name: &'static str,
         path: PathBuf,

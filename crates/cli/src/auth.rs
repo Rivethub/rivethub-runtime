@@ -75,12 +75,16 @@ async fn rotate(env: &Environment) -> Result<Report, Error> {
 }
 
 async fn remove_unowned(env: &Environment) -> Result<Report, Error> {
-    if let Some(pid) = process::read_pid(env).await?
-        && config::process_alive(pid)
-    {
-        return Err(Error::AuthRotateUnreachable { pid });
+    let state_dir = gateway::state_dir(env)?;
+    if let Some(pid) = process::read_pid(env).await? {
+        let dir = state_dir.clone();
+        let alive =
+            tokio::task::spawn_blocking(move || config::node_pid_alive(&dir, pid)).await??;
+        if alive {
+            return Err(Error::AuthRotateUnreachable { pid });
+        }
     }
-    let path = gateway::local_owner::token_path(&gateway::state_dir(env)?);
+    let path = gateway::local_owner::token_path(&state_dir);
     match std::fs::remove_file(&path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

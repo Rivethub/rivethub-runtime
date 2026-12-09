@@ -180,6 +180,11 @@ impl HookGroup {
                 capture_hook_harness(&hook.invocation()).is_some_and(|named| named == harness)
             })
     }
+
+    #[cfg(windows)]
+    pub(super) fn is_legacy_shell_capture(&self, harness: &str) -> bool {
+        self.is_rh_capture(harness) && self.hooks.iter().all(|hook| hook.args.is_empty())
+    }
 }
 
 #[cfg(test)]

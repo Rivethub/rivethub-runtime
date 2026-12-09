@@ -219,10 +219,21 @@ fn connecting_claude_capture_adds_the_hooks_next_to_the_users_own() -> TestResul
     }
     assert_eq!(settings.theme.as_deref(), Some("dark"));
     assert_eq!(settings.hooks.get("Stop").map(Vec::len), Some(2));
-    assert_eq!(
-        settings.run("Stop", 1).map(|run| run.command.as_str()),
-        Some("/opt/rh/bin/rh capture hook")
-    );
+    if cfg!(windows) {
+        assert_eq!(
+            settings.run("Stop", 1).map(|run| run.command.as_str()),
+            Some(RH)
+        );
+        assert_eq!(
+            settings.run("Stop", 1).map(|run| run.args.as_slice()),
+            Some(["capture".to_owned(), "hook".to_owned()].as_slice())
+        );
+    } else {
+        assert_eq!(
+            settings.run("Stop", 1).map(|run| run.command.as_str()),
+            Some("/opt/rh/bin/rh capture hook")
+        );
+    }
     assert_eq!(
         settings
             .hooks
@@ -231,11 +242,21 @@ fn connecting_claude_capture_adds_the_hooks_next_to_the_users_own() -> TestResul
             .and_then(|group| group.matcher.as_deref()),
         Some("*")
     );
-    assert!(
-        outcome
-            .diff
-            .contains("+            \"command\": \"/opt/rh/bin/rh capture hook\"")
-    );
+    if cfg!(windows) {
+        assert!(
+            outcome
+                .diff
+                .contains("+            \"command\": \"/opt/rh/bin/rh\",")
+        );
+        assert!(outcome.diff.contains("+              \"capture\","));
+        assert!(outcome.diff.contains("+              \"hook\""));
+    } else {
+        assert!(
+            outcome
+                .diff
+                .contains("+            \"command\": \"/opt/rh/bin/rh capture hook\"")
+        );
+    }
     assert!(outcome.diff.starts_with("--- a/"));
     assert_eq!(machine.backups().len(), 1);
     assert_eq!(
@@ -275,7 +296,12 @@ fn a_dry_run_prints_the_diff_and_writes_nothing() -> TestResult {
     let machine = machine()?;
     machine.write(".claude/settings.json", SETTINGS)?;
     let outcome = machine.connect("claude-code", None, true)?;
-    assert!(outcome.diff.contains("capture hook"));
+    if cfg!(windows) {
+        assert!(outcome.diff.contains("\"capture\""));
+        assert!(outcome.diff.contains("\"hook\""));
+    } else {
+        assert!(outcome.diff.contains("capture hook"));
+    }
     assert!(outcome.diff.contains("mcpServers"));
     assert_eq!(outcome.backup_path, "");
     assert_eq!(machine.read(".claude/settings.json")?, SETTINGS);

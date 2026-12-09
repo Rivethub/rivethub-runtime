@@ -364,7 +364,7 @@ impl CaptureSpool {
             {
                 let ack = self.dir.join(ACK_DIR);
                 fs::create_dir_all(&ack).await?;
-                config::fs::set_private_dir(&ack)?;
+                set_private_dir_async(&ack).await?;
                 fs::write(chunk.rejection_path(&self.dir), b"").await?;
             }
             let target = self

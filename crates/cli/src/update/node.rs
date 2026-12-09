@@ -62,7 +62,14 @@ pub(super) async fn restart_standalone(
             .push_str("No RivetHub node is running, so none needed a restart.\n");
         return Ok(());
     };
-    if !config::process_alive(pid) {
+    let state_dir = config::Paths::new(env)
+        .map_err(|source| failed("resolve state directory", source.into()))?
+        .state_dir();
+    let alive = tokio::task::spawn_blocking(move || config::node_pid_alive(&state_dir, pid))
+        .await
+        .map_err(|source| failed("check node process state", Error::from(source)))?
+        .map_err(|source| failed("check node process state", source.into()))?;
+    if !alive {
         report
             .stdout
             .push_str("No RivetHub node is running (stale PID file), so none needed a restart.\n");
