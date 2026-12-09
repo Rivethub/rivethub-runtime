@@ -69,7 +69,7 @@ fn tag(pending: &PendingTagWire) -> Result<Option<Item>, ApiError> {
         .iter()
         .map(|excerpt| ReviewEvidence {
             session: SessionMention {
-                id: session.clone(),
+                id: session.clone().into(),
                 title: title.clone(),
             },
             at: pending.tag.created_at,
@@ -127,7 +127,7 @@ fn proposal_item(proposal: &Proposal, topics: &Topics) -> Item {
                 .unwrap_or_else(|| session.as_str().to_owned());
             Some(ReviewEvidence {
                 session: SessionMention {
-                    id: session,
+                    id: session.into(),
                     title: title.clone(),
                 },
                 at: sample.last_active.unwrap_or(proposal.proposed_at),

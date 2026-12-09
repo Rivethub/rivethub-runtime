@@ -148,7 +148,7 @@ async fn reached(
     }
     let stored = match key {
         SessionKey::Harness(session) => known(gateway, deletions, session).await?,
-        SessionKey::Import(_) => recorded(deletions, key.as_str()).await?,
+        SessionKey::Import(_) | SessionKey::Source(_) => recorded(deletions, key.as_str()).await?,
     };
     Ok(stored.then_some(seen))
 }

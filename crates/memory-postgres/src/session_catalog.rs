@@ -185,7 +185,7 @@ impl Row {
         };
         let origin = match id {
             SessionKey::Import(_) => Some(import_origin(self.import_settings)),
-            SessionKey::Harness(_) => None,
+            SessionKey::Harness(_) | SessionKey::Source(_) => None,
         };
         Ok(SessionRecord {
             owner: self.owner,

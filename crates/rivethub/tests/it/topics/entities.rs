@@ -28,7 +28,7 @@ use wire::gateway::entities::Fact;
 use wire::gateway::topics::TopicList;
 use wire::gateway::topics::TopicRecord;
 use wire::memory::Verification as ImportVerification;
-use wire::session_id::SessionId;
+use wire::session_id::SessionKey;
 
 use super::Api;
 use super::TestResult;
@@ -74,7 +74,7 @@ async fn said(
         key: FactKey::new(key)?,
         value: FactValue::new(value)?,
         said: Said::Writer {
-            session: session.parse::<SessionId>()?,
+            session: session.parse::<SessionKey>()?,
             summary: api.writer_summary(session).await?,
             evidence: Evidence::quote(value),
             settled: false,
@@ -414,7 +414,7 @@ async fn only_an_entity_has_an_article() -> TestResult {
 
 struct ImportedFrom {
     inner: Arc<SqliteStore>,
-    session: SessionId,
+    session: SessionKey,
     provenance: Provenance,
 }
 
@@ -432,7 +432,7 @@ impl FactStore for ImportedFrom {
         self.inner.session_links().await
     }
 
-    async fn fact_sessions(&self, sessions: &[SessionId]) -> Result<Vec<FactSession>, FactError> {
+    async fn fact_sessions(&self, sessions: &[SessionKey]) -> Result<Vec<FactSession>, FactError> {
         let mut found = self.inner.fact_sessions(sessions).await?;
         for session in &mut found {
             if session.session == self.session {
@@ -464,7 +464,7 @@ async fn entity_claims_name_the_importing_author() -> TestResult {
         verification: kernel::memory::Verification::Unreceived,
         checks: None,
     };
-    let session: SessionId = FIRST.parse()?;
+    let session: SessionKey = FIRST.parse()?;
     let api = Api::over(true, |store| {
         Arc::new(ImportedFrom {
             inner: store,

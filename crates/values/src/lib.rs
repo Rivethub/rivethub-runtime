@@ -17,5 +17,5 @@ pub use model::{LlmUsage, ThinkingLevel};
 pub use model_call::{CallOutcome, CallUsage};
 pub use plugin::{PluginId, PluginNameError, RouteName, ToolName};
 pub use session_id::{SessionId, SessionIdError};
-pub use session_key::{IMPORTED_SESSION_PREFIX, ImportKey, SessionKey, SessionKeyError};
+pub use session_key::{IMPORTED_SESSION_PREFIX, ImportKey, SessionKey, SessionKeyError, SourceKey};
 pub use time::Millis;
