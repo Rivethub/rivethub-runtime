@@ -172,7 +172,20 @@ fn has_shell_operator(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(
             c,
-            ';' | '&' | '|' | '<' | '>' | '(' | ')' | '`' | '$' | '\n' | '\r' | '\'' | '"'
+            ';' | '&'
+                | '|'
+                | '<'
+                | '>'
+                | '('
+                | ')'
+                | '`'
+                | '$'
+                | '%'
+                | '#'
+                | '\n'
+                | '\r'
+                | '\''
+                | '"'
         )
     })
 }
@@ -182,24 +195,24 @@ fn standalone_shell_capture_harness(command: &str) -> Option<&str> {
     let trimmed = command.trim();
     let (exe, after) = if let Some(rest) = trimmed.strip_prefix('"') {
         let (exe, after) = rest.split_once('"')?;
-        if !after.starts_with(char::is_whitespace) {
+        if !after.starts_with(char::is_whitespace) || exe.contains(['$', '`', '%', '\n', '\r']) {
             return None;
         }
         (exe, after)
     } else if let Some(rest) = trimmed.strip_prefix('\'') {
         let (exe, after) = rest.split_once('\'')?;
-        if !after.starts_with(char::is_whitespace) {
+        if !after.starts_with(char::is_whitespace) || exe.contains(['$', '`', '%', '\n', '\r']) {
             return None;
         }
         (exe, after)
     } else {
         let (exe, after) = trimmed.split_once(char::is_whitespace)?;
-        if has_shell_operator(exe) {
+        if exe.starts_with('~') || has_shell_operator(exe) {
             return None;
         }
         (exe, after)
     };
-    if exe.contains(['\n', '\r']) || !is_rh(exe) || has_shell_operator(after) {
+    if !is_rh(exe) || has_shell_operator(after) {
         return None;
     }
     let tail: Vec<&str> = after.split_whitespace().collect();
@@ -310,5 +323,19 @@ mod tests {
             None
         );
         assert_eq!(standalone_shell_capture_harness("\"/x/rh\"&&notify"), None);
+        assert_eq!(
+            standalone_shell_capture_harness(
+                "\"$(git rev-parse --show-toplevel)/tools/rh\" capture hook"
+            ),
+            None
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("#/c/Tools/rh capture hook"),
+            None
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("\"%LOCALAPPDATA%/rh\" capture hook"),
+            None
+        );
     }
 }
