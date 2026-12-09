@@ -378,13 +378,16 @@ pub(crate) fn claims_on(conn: &Connection, entity: &str) -> Result<Vec<Claim>, F
 }
 
 fn history(conn: &Connection, entity: TopicId) -> Result<Vec<EntityHistory>, FactError> {
-    let mut statement = conn.prepare(
-        "SELECT h.sentence, coalesce(s.latest_at, h.session_on || 'T00:00:00Z') AS at, c.session_key
+    let mut statement = conn
+        .prepare(
+            "SELECT h.sentence, coalesce(s.latest_at, h.session_on || 'T00:00:00Z') AS at,
+                rh_session_key(c.channel, c.session_key)
          FROM rh_entity_history h
          LEFT JOIN ros_summaries s ON s.id = h.summary_id
          LEFT JOIN ros_conversations c ON c.id = coalesce(h.conversation_id, s.conversation_id)
          WHERE h.entity_id = ?1 ORDER BY rh_instant(at) DESC, h.summary_id DESC",
-    ).map_err(failed("entity history"))?;
+        )
+        .map_err(failed("entity history"))?;
     let rows = statement
         .query_map([entity.to_string()], |row| {
             Ok((

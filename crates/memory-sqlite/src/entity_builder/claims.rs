@@ -122,10 +122,17 @@ fn same(
 }
 
 fn session(conn: &Connection, summary: Uuid) -> Result<SessionKey, EntityStoreError> {
-    let key: Option<String> = conn.query_row(
-        "SELECT c.session_key FROM ros_summaries s JOIN ros_conversations c ON c.id = s.conversation_id
-         WHERE s.id = ?1", [summary.to_string()], |row| row.get(0),
-    ).optional().map_err(query)?;
+    let key: Option<String> = conn
+        .query_row(
+            "SELECT rh_session_key(c.channel, c.session_key)
+               FROM ros_summaries s
+               JOIN ros_conversations c ON c.id = s.conversation_id
+              WHERE s.id = ?1",
+            [summary.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(query)?;
     let key = key.filter(|key| !key.is_empty()).ok_or_else(|| {
         error(std::io::Error::other(format!(
             "summary {summary} has no session"
