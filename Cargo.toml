@@ -30,7 +30,7 @@ jiff-tzdb = "=0.1.4"
 clap = { version = "4", features = ["derive"] }
 cli = { path = "crates/cli", version = "0.8.3" }
 config = { path = "crates/config", version = "0.8.3" }
-croner = { version = "4", default-features = false }
+croner = { version = "5", default-features = false }
 dunce = "1"
 eventsource-stream = "0.2"
 file-id = "0.2"
