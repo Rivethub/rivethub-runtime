@@ -225,6 +225,7 @@ impl fmt::Debug for ShareKey {
 
 impl ShareKey {
     #[must_use]
+    #[expect(deprecated)]
     pub fn generate() -> Self {
         Self(age::x25519::Identity::generate())
     }
