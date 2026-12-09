@@ -76,7 +76,10 @@ impl AntigravityNamedHook {
             .iter()
             .chain(self.stop.iter())
             .collect();
-        !all.is_empty() && all.into_iter().all(|cmd| cmd.is_standalone_capture(id))
+        !all.is_empty()
+            && all
+                .into_iter()
+                .all(|cmd| cmd.capture_harness().as_deref() == Some(id))
     }
 }
 

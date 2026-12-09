@@ -41,7 +41,7 @@ pub(super) fn shell_quote(value: &str) -> Result<String, String> {
             ch.is_whitespace()
                 || matches!(
                     ch,
-                    '"' | '\'' | '&' | '|' | '<' | '>' | '^' | '%' | '(' | ')'
+                    '"' | '\'' | '&' | '|' | '<' | '>' | '^' | '%' | '(' | ')' | '[' | '{'
                 )
         })
     {

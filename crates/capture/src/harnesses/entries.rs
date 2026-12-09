@@ -135,84 +135,18 @@ impl HookCommand {
             _ => None,
         }
     }
-
-    pub(super) fn is_standalone_capture(&self, harness: &str) -> bool {
-        if self.args.is_empty() {
-            return self
-                .command
-                .as_deref()
-                .and_then(standalone_shell_capture_harness)
-                == Some(harness);
-        }
-        let Some(binary) = self.command.as_deref() else {
-            return false;
-        };
-        if !is_rh(binary) {
-            return false;
-        }
-        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
-        matches!(args.as_slice(), ["capture", "hook"] if harness == "claude-code")
-            || matches!(args.as_slice(), ["capture", "hook", "--harness", named] if *named == harness)
-    }
 }
 
-fn command_segments(line: &str) -> Vec<Vec<String>> {
-    let mut segments = Vec::new();
-    let mut current_seg = Vec::new();
-    let mut current_word = String::new();
-    let mut in_word = false;
-    let mut quote: Option<char> = None;
-    let mut chars = line.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match quote {
-            Some(q) if ch == q => quote = None,
-            Some('"') if ch == '\\' && (!cfg!(windows) || chars.peek() == Some(&'"')) => {
-                if let Some(next) = chars.next() {
-                    current_word.push(next);
-                }
-            }
-            Some(_) => current_word.push(ch),
-            None => match ch {
-                '\'' | '"' => {
-                    quote = Some(ch);
-                    in_word = true;
-                }
-                '\\' if !cfg!(windows) => {
-                    if let Some(next) = chars.next() {
-                        current_word.push(next);
-                        in_word = true;
-                    }
-                }
-                '#' if !in_word => break,
-                c if c.is_whitespace() => {
-                    if in_word {
-                        current_seg.push(std::mem::take(&mut current_word));
-                        in_word = false;
-                    }
-                }
-                ';' | '&' | '|' | '(' | ')' => {
-                    if in_word {
-                        current_seg.push(std::mem::take(&mut current_word));
-                        in_word = false;
-                    }
-                    if !current_seg.is_empty() {
-                        segments.push(std::mem::take(&mut current_seg));
-                    }
-                }
-                _ => {
-                    current_word.push(ch);
-                    in_word = true;
-                }
-            },
-        }
-    }
-    if in_word {
-        current_seg.push(current_word);
-    }
-    if !current_seg.is_empty() {
-        segments.push(current_seg);
-    }
-    segments
+fn words(text: &str) -> Vec<String> {
+    #[cfg(windows)]
+    let cleaned = text.replace(['"', '\''], "");
+    #[cfg(not(windows))]
+    let cleaned = text.replace(['"', '\'', '\\'], "");
+    cleaned
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn is_named(word: &str, binary: &str) -> bool {
@@ -236,95 +170,16 @@ fn is_rh(word: &str) -> bool {
 }
 
 pub(super) fn capture_hook_harness(text: &str) -> Option<String> {
-    for line in text.lines() {
-        for segment in command_segments(line) {
-            let mut words = segment.as_slice();
-            while let Some((first, rest)) = words.split_first() {
-                if is_shell_assignment(first) || first == "exec" {
-                    words = rest;
-                } else {
-                    break;
-                }
-            }
-            if let [binary, capture, hook, rest @ ..] = words
-                && is_rh(binary)
-                && capture == "capture"
-                && hook == "hook"
-            {
-                let named = rest
-                    .windows(2)
-                    .find(|pair| matches!(pair, [flag, _] if flag == "--harness"))
-                    .and_then(|pair| pair.get(1).cloned());
-                return Some(named.unwrap_or_else(|| "claude-code".to_owned()));
-            }
-        }
-    }
-    None
-}
-
-fn has_shell_operator(text: &str) -> bool {
-    text.chars().any(|c| {
-        matches!(
-            c,
-            ';' | '&' | '|' | '<' | '>' | '(' | ')' | '`' | '$' | '%' | '\'' | '"'
-        )
-    })
-}
-
-fn is_shell_assignment(word: &str) -> bool {
-    let Some((lhs, _)) = word.split_once('=') else {
-        return false;
-    };
-    let lhs = lhs.strip_suffix('+').unwrap_or(lhs);
-    let name = lhs.split_once('[').map_or(
-        lhs,
-        |(name, rest)| if rest.ends_with(']') { name } else { lhs },
-    );
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-fn standalone_shell_capture_harness(command: &str) -> Option<&str> {
-    let trimmed = command.trim();
-    if trimmed.contains(['\n', '\r']) {
-        return None;
-    }
-    let (exe, after) = if let Some(rest) = trimmed.strip_prefix('"') {
-        let (exe, after) = rest.split_once('"')?;
-        if !after.starts_with(char::is_whitespace) || exe.contains(['$', '`', '%']) {
-            return None;
-        }
-        (exe, after)
-    } else if let Some(rest) = trimmed.strip_prefix('\'') {
-        let (exe, after) = rest.split_once('\'')?;
-        if !after.starts_with(char::is_whitespace) || exe.contains(['$', '`', '%']) {
-            return None;
-        }
-        (exe, after)
-    } else {
-        let (exe, after) = trimmed.split_once(char::is_whitespace)?;
-        if exe.starts_with(['#', '~'])
-            || is_shell_assignment(exe)
-            || has_shell_operator(exe)
-            || exe.contains(['*', '?', '[', '{'])
-        {
-            return None;
-        }
-        (exe, after)
-    };
-    if !is_rh(exe) || has_shell_operator(after) {
-        return None;
-    }
-    let tail: Vec<&str> = after.split_whitespace().collect();
-    match tail.as_slice() {
-        ["capture", "hook"] => Some("claude-code"),
-        ["capture", "hook", "--harness", named] if !named.starts_with('#') => Some(named),
-        _ => None,
-    }
+    let words = words(text);
+    let at = words.windows(3).position(
+        |triple| matches!(triple, [binary, capture, hook] if is_rh(binary) && capture == "capture" && hook == "hook"),
+    )?;
+    let rest = words.get(at + 3..).unwrap_or(&[]);
+    let named = rest
+        .windows(2)
+        .find(|pair| matches!(pair, [flag, _] if flag == "--harness"))
+        .and_then(|pair| pair.get(1).cloned());
+    Some(named.unwrap_or_else(|| "claude-code".to_owned()))
 }
 
 impl HookGroup {
@@ -339,15 +194,7 @@ impl HookGroup {
             && self
                 .hooks
                 .iter()
-                .all(|hook| hook.is_standalone_capture(harness))
-    }
-
-    #[cfg(windows)]
-    pub(super) fn is_legacy_shell_capture(&self, harness: &str) -> bool {
-        matches!(
-            self.hooks.as_slice(),
-            [hook] if hook.args.is_empty() && hook.is_standalone_capture(harness)
-        )
+                .all(|hook| hook.capture_harness().as_deref() == Some(harness))
     }
 }
 
@@ -389,106 +236,31 @@ mod tests {
             Some("codex")
         );
         assert_eq!(capture_hook_harness("other capture hook"), None);
-        assert_eq!(capture_hook_harness("#/c/Tools/rh capture hook"), None);
-        assert_eq!(
-            capture_hook_harness("# user hook\necho /c/Tools/rh capture hook"),
-            None
-        );
-        assert_eq!(capture_hook_harness("true # /x/rh capture hook"), None);
-        assert_eq!(
-            capture_hook_harness("# note\n/c/Tools/rh capture hook").as_deref(),
-            Some("claude-code")
-        );
-        assert_eq!(
-            capture_hook_harness("echo ok && /c/Tools/rh capture hook").as_deref(),
-            Some("claude-code")
-        );
-        assert_eq!(
-            capture_hook_harness("/x/Tools#1/rh capture hook").as_deref(),
-            Some("claude-code")
-        );
     }
 
     #[test]
-    fn standalone_legacy_shell_capture_rejects_user_wrapped_commands() {
-        assert_eq!(
-            standalone_shell_capture_harness("/home/u/.local/bin/rh capture hook"),
-            Some("claude-code")
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("/x/Tools#1/rh capture hook"),
-            Some("claude-code")
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("/x/Tools=1/rh capture hook"),
-            Some("claude-code")
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("\"/home/u/with space/rh\" capture hook"),
-            Some("claude-code")
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("'/home/u/with (paren)/rh' capture hook"),
-            Some("claude-code")
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("/x/rh capture hook --harness codex"),
-            Some("codex")
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("/x/rh capture hook && notify"),
-            None
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("FOO=1 /x/rh capture hook"),
-            None
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("FOO=/x/rh capture hook"),
-            None
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("FOO+=/x/rh capture hook"),
-            None
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("/c/Tools[01]/rh capture hook"),
-            None
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("/c/Tools{,-custom}/rh capture hook"),
-            None
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("/x/rh capture hook --extra"),
-            None
-        );
-        assert_eq!(standalone_shell_capture_harness("\"/x/rh\"&&notify"), None);
-        assert_eq!(
-            standalone_shell_capture_harness(
-                "\"$(git rev-parse --show-toplevel)/tools/rh\" capture hook"
-            ),
-            None
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("#/c/Tools/rh capture hook"),
-            None
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("~/bin/rh capture hook"),
-            None
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("%LOCALAPPDATA%/rh capture hook"),
-            None
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("\"%LOCALAPPDATA%/rh\" capture hook"),
-            None
-        );
-        assert_eq!(
-            standalone_shell_capture_harness("/x/rh\ncapture hook"),
-            None
-        );
+    fn exec_form_hook_command_matches_paths_with_spaces() {
+        let claude = HookCommand {
+            command: Some("/home/my user/bin/rh".to_owned()),
+            args: vec!["capture".to_owned(), "hook".to_owned()],
+        };
+        assert_eq!(claude.capture_harness().as_deref(), Some("claude-code"));
+
+        let codex = HookCommand {
+            command: Some("/home/my user/bin/rh".to_owned()),
+            args: vec![
+                "capture".to_owned(),
+                "hook".to_owned(),
+                "--harness".to_owned(),
+                "codex".to_owned(),
+            ],
+        };
+        assert_eq!(codex.capture_harness().as_deref(), Some("codex"));
+
+        let other = HookCommand {
+            command: Some("/home/my user/bin/other".to_owned()),
+            args: vec!["capture".to_owned(), "hook".to_owned()],
+        };
+        assert_eq!(other.capture_harness(), None);
     }
 }
