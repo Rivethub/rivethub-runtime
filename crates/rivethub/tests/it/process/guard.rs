@@ -3,8 +3,11 @@ use std::ops::Deref;
 use std::ops::DerefMut;
 use std::process::ExitStatus;
 
+#[cfg(unix)]
 use nix::sys::signal::Signal;
+#[cfg(unix)]
 use nix::sys::signal::kill;
+#[cfg(unix)]
 use nix::unistd::Pid;
 use tokio::process::Child;
 use tokio::process::Command;
@@ -38,19 +41,24 @@ impl DerefMut for Guarded {
 
 impl Guarded {
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
+        #[cfg(unix)]
         let tree = self.tree();
         let status = self.0.wait().await?;
+        #[cfg(unix)]
         sweep(&tree);
         Ok(status)
     }
 
     pub async fn kill(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
         let tree = self.tree();
         self.0.kill().await?;
+        #[cfg(unix)]
         sweep(&tree);
         Ok(())
     }
 
+    #[cfg(unix)]
     fn tree(&self) -> Vec<u32> {
         self.0.id().map(descendants).unwrap_or_default()
     }
@@ -58,27 +66,35 @@ impl Guarded {
 
 impl Drop for Guarded {
     fn drop(&mut self) {
-        let Some(pid) = self.0.id() else {
-            return;
-        };
-        let mut tree = descendants(pid);
-        tree.push(pid);
-        sweep(&tree);
+        #[cfg(unix)]
+        {
+            let Some(pid) = self.0.id() else {
+                return;
+            };
+            let mut tree = descendants(pid);
+            tree.push(pid);
+            sweep(&tree);
+        }
+        #[cfg(not(unix))]
+        drop(self.0.start_kill());
     }
 }
 
+#[cfg(unix)]
 fn sweep(pids: &[u32]) {
     for pid in pids {
         signal_pid(*pid, Signal::SIGKILL);
     }
 }
 
+#[cfg(unix)]
 fn signal_pid(pid: u32, signal: Signal) {
     if let Ok(raw) = i32::try_from(pid) {
         kill(Pid::from_raw(raw), signal).ok();
     }
 }
 
+#[cfg(unix)]
 fn descendants(root: u32) -> Vec<u32> {
     let Ok(listing) = std::process::Command::new("ps")
         .args(["-A", "-o", "pid=,ppid="])

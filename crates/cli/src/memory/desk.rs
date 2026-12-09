@@ -509,10 +509,7 @@ fn delivery(servers: &ShareServers, default: Option<&str>, host: &str, team: boo
 }
 
 pub(crate) fn host_name() -> Result<String, Error> {
-    let name = nix::unistd::gethostname()
-        .map_err(|_| Error::HostName)?
-        .into_string()
-        .map_err(|_| Error::HostName)?;
+    let name = config::host_name().map_err(|_| Error::HostName)?;
     Ok(name.trim().to_owned())
 }
 

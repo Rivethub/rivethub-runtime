@@ -115,8 +115,37 @@ mod tests {
     use kernel::queue::WorkerRole;
     use kernel::tidy::ModelLabel;
 
+    #[cfg(not(windows))]
     const WORKER: &str = "runtime:
   workspace: /home/user/work
+  default_agent: summarizer
+agents:
+  summarizer:
+    provider: local
+providers:
+  local:
+    type: openai-compatible
+    base_url: http://gpu.example:8003/v1/
+    model: flash
+  cli:
+    type: claude-cli
+    model: opus
+memory:
+  backend: postgres
+  postgres:
+    connection_string: postgres://user@db.example/memory
+    embed_endpoint: http://embed.example:9402/
+    embed_model: qwen3-embedding-0.6b
+  models:
+    default:
+      provider: local
+    categorizer:
+      provider: cli
+";
+
+    #[cfg(windows)]
+    const WORKER: &str = "runtime:
+  workspace: C:/home/user/work
   default_agent: summarizer
 agents:
   summarizer:

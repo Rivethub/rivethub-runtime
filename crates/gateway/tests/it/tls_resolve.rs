@@ -145,16 +145,19 @@ fn issued_pair_is_used_only_when_both_files_stay_inside_the_directory() -> TestR
     assert!(missing.tls_cert.is_none());
     assert!(missing.tls_key.is_none());
 
-    let outside = root.path().join("outside.crt");
-    write(&outside, b"escaped")?;
-    let linked = root.path().join("linked");
-    let linked_issued = linked.join("rivet-ca/issued");
-    std::fs::create_dir_all(&linked_issued)?;
-    std::os::unix::fs::symlink(&outside, linked_issued.join("node.crt"))?;
-    write(&linked_issued.join("node.key"), b"inside-key")?;
-    let escaped = resolve("gateway:\n  host: 0.0.0.0\n", &env, "node", &linked)?;
-    assert!(escaped.tls_cert.is_none());
-    assert!(escaped.tls_key.is_none());
+    #[cfg(unix)]
+    {
+        let outside = root.path().join("outside.crt");
+        write(&outside, b"escaped")?;
+        let linked = root.path().join("linked");
+        let linked_issued = linked.join("rivet-ca/issued");
+        std::fs::create_dir_all(&linked_issued)?;
+        std::os::unix::fs::symlink(&outside, linked_issued.join("node.crt"))?;
+        write(&linked_issued.join("node.key"), b"inside-key")?;
+        let escaped = resolve("gateway:\n  host: 0.0.0.0\n", &env, "node", &linked)?;
+        assert!(escaped.tls_cert.is_none());
+        assert!(escaped.tls_key.is_none());
+    }
 
     write(&issued.join("foo/bar.crt"), b"nested-cert")?;
     write(&issued.join("foo/bar.key"), b"nested-key")?;

@@ -1,4 +1,3 @@
-use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -75,11 +74,7 @@ fn install_web(home: &tempfile::TempDir, version: &str, minimum: &str) -> TestRe
         bundle.join("web-manifest.json"),
         serde_json::to_vec(&WebManifest::stable(version, minimum, "0".repeat(64)))?,
     )?;
-    let current = root.join("current");
-    if current.symlink_metadata().is_ok() {
-        std::fs::remove_file(&current)?;
-    }
-    symlink(version, current)?;
+    gateway::write_managed_web_version(&home.path().join(".rivethub"), version)?;
     Ok(())
 }
 
@@ -133,7 +128,13 @@ async fn status_json_describes_a_running_node_and_the_web_app_it_can_serve() -> 
         Web {
             installed: true,
             source: "managed".to_owned(),
-            path: Some(home.path().join(".rivethub/web/current")),
+            path: Some(if cfg!(unix) {
+                home.path().join(".rivethub/web/current")
+            } else {
+                config::fs::canonical_path(
+                    &home.path().join(".rivethub").join("web").join("1.2.0"),
+                )?
+            }),
             version: Some("1.2.0".to_owned()),
             min_rh_version: Some("0.1.0".to_owned()),
             compatible: Some(true),

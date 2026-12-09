@@ -169,7 +169,10 @@ fn same_file(key_path: &str, hooks: &Path) -> bool {
     let key_path = Path::new(key_path);
     key_path == hooks
         || matches!(
-            (key_path.canonicalize(), hooks.canonicalize()),
+            (
+                config::fs::canonical_path(key_path),
+                config::fs::canonical_path(hooks),
+            ),
             (Ok(left), Ok(right)) if left == right
         )
 }

@@ -64,6 +64,9 @@ async fn composed_gateway_serves_https_from_the_shared_issued_pair() -> TestResu
 fn write_issued(shared: &std::path::Path, node: &str) -> TestResult<String> {
     let root_key = KeyPair::generate()?;
     let mut params = CertificateParams::new(vec!["rivet-ca.example.test".into()])?;
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "rivet-ca.example.test");
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params.key_usages = vec![
         KeyUsagePurpose::KeyCertSign,
@@ -73,6 +76,9 @@ fn write_issued(shared: &std::path::Path, node: &str) -> TestResult<String> {
     let issuer = rcgen::Issuer::from_params(&params, &root_key);
     let node_key = KeyPair::generate()?;
     let mut params = CertificateParams::new(vec!["127.0.0.1".into(), "localhost".into()])?;
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, node);
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     let certificate = params.signed_by(&node_key, &issuer)?;

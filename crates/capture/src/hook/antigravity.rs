@@ -1,6 +1,5 @@
 use jiff::Timestamp;
 use std::collections::HashSet;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -29,7 +28,6 @@ pub const CHANNEL: &str = "antigravity";
 const SOURCE: &str = "antigravity-hook";
 const LOG_FILE: &str = "antigravity-capture.log";
 const SUBAGENT_STATE_DIR: &str = "antigravity-subagents";
-const DIR_MODE: u32 = 0o700;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,7 +97,10 @@ impl ChildState {
         };
         if let Some(dir) = file.parent() {
             tokio::fs::create_dir_all(dir).await?;
-            tokio::fs::set_permissions(dir, std::fs::Permissions::from_mode(DIR_MODE)).await?;
+            let dir = dir.to_path_buf();
+            tokio::task::spawn_blocking(move || config::fs::set_private_dir(&dir))
+                .await
+                .map_err(std::io::Error::other)??;
         }
         tokio::fs::write(file, bytes.to_string()).await
     }

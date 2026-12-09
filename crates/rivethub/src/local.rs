@@ -65,7 +65,14 @@ pub async fn start(env: &Environment, prepared: cli::Prepared) -> Exit {
         database,
     } = prepared;
     let mut held = HeldClaim { claim: Some(claim) };
-    let signals = match crate::signals::install() {
+    let state_dir = match config::Paths::new(env) {
+        Ok(paths) => Some(paths.state_dir()),
+        Err(error) => {
+            tracing::debug!(%error, "state directory unavailable for stop watcher");
+            None
+        }
+    };
+    let signals = match crate::signals::install_with_state_dir(state_dir) {
         Ok(signals) => signals,
         Err(exit) => return exit,
     };

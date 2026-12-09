@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -103,6 +104,7 @@ pub(super) struct FileId {
     pub(super) inode: u64,
 }
 
+#[cfg(unix)]
 pub(super) fn file_id(path: &Path) -> Result<Option<FileId>, Error> {
     match std::fs::metadata(path) {
         Ok(meta) => Ok(Some(FileId {
@@ -112,6 +114,65 @@ pub(super) fn file_id(path: &Path) -> Result<Option<FileId>, Error> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
+}
+
+#[cfg(windows)]
+pub(super) fn file_id(path: &Path) -> Result<Option<FileId>, Error> {
+    match file_id::get_file_id(path) {
+        Ok(file_id::FileId::Inode {
+            device_id,
+            inode_number,
+        }) => Ok(Some(FileId {
+            device: device_id,
+            inode: inode_number,
+        })),
+        Ok(file_id::FileId::LowRes {
+            volume_serial_number,
+            file_index,
+        }) => Ok(Some(FileId {
+            device: u64::from(volume_serial_number),
+            inode: file_index,
+        })),
+        Ok(file_id::FileId::HighRes {
+            volume_serial_number,
+            file_id,
+        }) => {
+            let [
+                b0,
+                b1,
+                b2,
+                b3,
+                b4,
+                b5,
+                b6,
+                b7,
+                b8,
+                b9,
+                b10,
+                b11,
+                b12,
+                b13,
+                b14,
+                b15,
+            ] = file_id.to_le_bytes();
+            let low = u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]);
+            let high = u64::from_le_bytes([b8, b9, b10, b11, b12, b13, b14, b15]);
+            Ok(Some(FileId {
+                device: volume_serial_number,
+                inode: low ^ high,
+            }))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(super) fn file_id(_path: &Path) -> Result<Option<FileId>, Error> {
+    Err(Error::Io(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "file identity is unsupported on this platform",
+    )))
 }
 
 async fn write_sqlite(

@@ -120,7 +120,6 @@ async fn concurrent_owners_on_one_root_produce_two_serial_commits() -> TestResul
 
 #[tokio::test]
 async fn stale_lock_is_reclaimed_and_foreign_replacement_is_not_unlinked() -> TestResult {
-    use std::os::unix::fs::PermissionsExt as _;
     let directory = tempfile::tempdir()?;
     let root = directory.path();
     let path = root.join(".wiki-writer.lock");
@@ -132,10 +131,14 @@ async fn stale_lock_is_reclaimed_and_foreign_replacement_is_not_unlinked() -> Te
         let (pid, id) = token.split_once('-').ok_or("pid prefix")?;
         assert_eq!(pid.parse::<u32>()?, std::process::id());
         assert_eq!(uuid::Uuid::parse_str(id)?.get_version_num(), 4);
-        assert_eq!(
-            tokio::fs::metadata(&path).await?.permissions().mode() & 0o777,
-            0o600
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                tokio::fs::metadata(&path).await?.permissions().mode() & 0o777,
+                0o600
+            );
+        }
         tokio::fs::write(&path, "replacement 9999999999999\n").await?;
         repository.release().await
     };
@@ -218,16 +221,19 @@ async fn fixture_keeps_history_article_frontmatter_and_sources_through_apply() -
 #[tokio::test]
 async fn containment_refuses_symlinks_parent_paths_and_accepts_quoted_slug() -> TestResult {
     let directory = tempfile::tempdir()?;
-    let sibling = tempfile::tempdir()?;
-    tokio::fs::create_dir(directory.path().join("topics")).await?;
-    let outside = sibling.path().join("untouched.md");
-    tokio::fs::write(&outside, "untouched").await?;
-    tokio::fs::symlink(&outside, directory.path().join("topics/escape.md")).await?;
-    assert!(matches!(
-        apply(directory.path(), patch("escape")).await,
-        Err(WikiWriteError::Containment(_))
-    ));
-    assert_eq!(tokio::fs::read_to_string(&outside).await?, "untouched");
+    #[cfg(unix)]
+    {
+        let sibling = tempfile::tempdir()?;
+        tokio::fs::create_dir(directory.path().join("topics")).await?;
+        let outside = sibling.path().join("untouched.md");
+        tokio::fs::write(&outside, "untouched").await?;
+        tokio::fs::symlink(&outside, directory.path().join("topics/escape.md")).await?;
+        assert!(matches!(
+            apply(directory.path(), patch("escape")).await,
+            Err(WikiWriteError::Containment(_))
+        ));
+        assert_eq!(tokio::fs::read_to_string(&outside).await?, "untouched");
+    }
     assert!(matches!(
         WikiRepository::new(directory.path().join("../escape"))
             .lock()

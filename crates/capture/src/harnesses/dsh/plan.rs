@@ -181,15 +181,12 @@ fn decide(
 
 fn plugin_edit(path: &Path, rh: &Path) -> Result<FileEdit, SetupError> {
     let before = read_optional(path)?;
-    let quoted = shlex::try_quote(&rh.to_string_lossy())
-        .map_err(|error| config(rh, error.to_string()))?
-        .into_owned();
-    let command = format!("printf \"%s\" \"$1\" | exec {quoted} {MARKER}");
-    let literal = serde_json::to_string(&command).map_err(|error| config(rh, error.to_string()))?;
+    let literal = serde_json::to_string(&rh.to_string_lossy())
+        .map_err(|error| config(rh, error.to_string()))?;
     Ok(FileEdit {
         path: path.to_path_buf(),
         before,
-        after: Some(dsh_plugin::TEMPLATE.replace("'__COMMAND__'", &literal)),
+        after: Some(dsh_plugin::TEMPLATE.replace("'__RH_PATH__'", &literal)),
     })
 }
 
@@ -302,7 +299,8 @@ fn walk_for_client(start: &Path) -> Option<PathBuf> {
         if sibling.is_file() {
             return Some(canonical_or_given(&sibling));
         }
-        if let Ok(package) = fs::canonicalize(dir.join("node_modules/@deepseek-ai/dsh")) {
+        if let Ok(package) = config::fs::canonical_path(&dir.join("node_modules/@deepseek-ai/dsh"))
+        {
             let beside = package
                 .with_file_name("dsh-mcp-client")
                 .join("lib/index.js");
@@ -318,7 +316,7 @@ fn walk_for_client(start: &Path) -> Option<PathBuf> {
 }
 
 fn canonical_or_given(path: &Path) -> PathBuf {
-    match fs::canonicalize(path) {
+    match config::fs::canonical_path(path) {
         Ok(canonical) => canonical,
         Err(error) => {
             tracing::debug!(%error, path = %path.display(), "canonicalize");

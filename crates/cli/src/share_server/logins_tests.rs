@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 
 use super::*;
@@ -30,7 +31,7 @@ fn server(host: &str) -> ShareServer {
 fn old_file(dir: &Path) -> PathBuf {
     let file = dir.join("share-logins.json");
     std::fs::write(&file, OLD_FILE).expect("old logins");
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    config::fs::set_private_file(&file).expect("chmod");
     file
 }
 
@@ -73,11 +74,14 @@ async fn the_file_store_reads_old_files_and_round_trips() {
         .await
         .expect("load");
     assert_eq!(token_of(&read), "rht_other");
-    let mode = std::fs::metadata(store.file())
-        .expect("file")
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o077, 0, "{mode:o}");
+    #[cfg(unix)]
+    {
+        let mode = std::fs::metadata(store.file())
+            .expect("file")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+    }
 
     store
         .forget(&server("other.example.com"))
@@ -206,8 +210,11 @@ async fn an_unpinned_keyring_that_refuses_the_write_falls_back_to_the_file() {
     let read = store.load(&server("rivethub.cloud")).await.expect("load");
     assert_eq!(token_of(&read), "rht_headless");
     assert!(store.holds_file_logins().expect("records"));
-    let mode = std::fs::metadata(&file).expect("file").permissions().mode();
-    assert_eq!(mode & 0o077, 0, "{mode:o}");
+    #[cfg(unix)]
+    {
+        let mode = std::fs::metadata(&file).expect("file").permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+    }
 
     let pinned = LoginStore {
         pinned: true,

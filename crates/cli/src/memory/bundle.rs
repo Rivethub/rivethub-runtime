@@ -501,10 +501,7 @@ pub(super) async fn exporter_from(
     explicit: bool,
 ) -> Result<BundleAuthor, Error> {
     let config = super::target::load_for(env, explicit)?.unwrap_or_default();
-    let hostname = nix::unistd::gethostname()
-        .map_err(|_| Error::HostName)?
-        .into_string()
-        .map_err(|_| Error::HostName)?;
+    let hostname = config::host_name().map_err(|_| Error::HostName)?;
     let node = config::resolve_node_name(&config, env, hostname.trim())?;
     Ok(BundleAuthor {
         user: node_owner(&config, env).await?,

@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
@@ -23,6 +24,7 @@ fn write_transcript(dir: &Path, native: &str) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_transcript_inside_the_store_is_listed() -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
@@ -52,6 +54,7 @@ async fn a_parent_segment_is_refused() -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_symlink_out_of_the_store_is_refused() -> Result<(), Box<dyn std::error::Error>> {
     let parent = tempfile::tempdir()?;

@@ -68,13 +68,13 @@ pub enum Error {
     #[error("invalid PID file: expected a single PID greater than 1")]
     Pid,
     #[error("process signal failed: {0}")]
-    Signal(#[from] nix::errno::Errno),
+    Signal(std::io::Error),
     #[error("gateway health request failed: {0}")]
     Http(#[from] reqwest::Error),
     #[error(
         "a gateway (pid {pid}) holds this state directory but could not be reached, so the token file was kept; run `rh stop`, then `rh auth rotate` again"
     )]
-    AuthRotateUnreachable { pid: i32 },
+    AuthRotateUnreachable { pid: u32 },
     #[error("the gateway refused the token rotation with HTTP {status}")]
     AuthRotate { status: u16 },
     #[error("there is no owner token at {path}; the node writes it the first time it starts")]

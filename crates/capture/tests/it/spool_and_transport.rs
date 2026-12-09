@@ -151,11 +151,14 @@ async fn spooled_batches_replay_and_a_failure_waits_out_its_backoff()
         .to_string_lossy()
         .into_owned();
     assert_eq!(extension, "json");
-    let permissions = std::fs::metadata(&first)?.permissions();
-    assert_eq!(
-        std::os::unix::fs::PermissionsExt::mode(&permissions) & 0o777,
-        0o600
-    );
+    #[cfg(unix)]
+    {
+        let permissions = std::fs::metadata(&first)?.permissions();
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&permissions) & 0o777,
+            0o600
+        );
+    }
 
     let posted = Mutex::new(Vec::new());
     spool

@@ -54,7 +54,7 @@ pub(super) fn position(path: &Path, event_id: String) -> io::Result<Position> {
         staged.flush()?;
         staged.as_file().sync_all()?;
         staged.persist(path).map_err(|error| error.error)?;
-        File::open(dir)?.sync_all()?;
+        config::fs::sync_dir(dir)?;
         if let Some(error) = unreadable {
             tracing::warn!(%error, "unreadable hook sequence was replaced");
         }

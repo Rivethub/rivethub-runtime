@@ -107,9 +107,14 @@ async fn a_custom_sqlite_query_instruction_prefixes_the_query() -> TestResult {
 #[tokio::test]
 async fn local_vector_search_embeds_through_the_named_provider_with_its_minted_bearer() -> TestResult
 {
+    let token_command = if cfg!(windows) {
+        "      - cmd\n      - /C\n      - echo\n      - minted-embed-token\n"
+    } else {
+        "      - /bin/echo\n      - minted-embed-token\n"
+    };
     let (response, calls) = local_vector_search(|database, embed| {
         format!(
-            "  embedder:\n    type: vllm\n    base_url: http://{embed}\n    model: served-model\n    token_command:\n      - /bin/echo\n      - minted-embed-token\nmemory:\n  backend: sqlite\n  sqlite:\n    path: {}\n    embed_provider: embedder\n    embed_model: embedding-model\n",
+            "  embedder:\n    type: vllm\n    base_url: http://{embed}\n    model: served-model\n    token_command:\n{token_command}memory:\n  backend: sqlite\n  sqlite:\n    path: '{}'\n    embed_provider: embedder\n    embed_model: embedding-model\n",
             database.display()
         )
     })

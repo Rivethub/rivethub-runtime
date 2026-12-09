@@ -1,14 +1,13 @@
 use std::fs::{DirBuilder, File, OpenOptions};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::Stdio;
 use std::time::Duration;
 
 use config::model::GatewaySection;
 use config::{Config, Environment, Paths};
-use nix::errno::Errno;
-use nix::fcntl::{Flock, FlockArg};
-use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tokio::time::Instant;
@@ -43,7 +42,7 @@ pub(crate) struct Ready {
     outcome: Outcome,
     origin: String,
     port: u16,
-    pid: Option<i32>,
+    pid: Option<u32>,
     health: NodeIdentity,
     adopted: Option<String>,
 }
@@ -144,7 +143,7 @@ enum Summary<'a> {
 struct Running<'a> {
     origin: &'a str,
     port: u16,
-    pid: Option<i32>,
+    pid: Option<u32>,
     node: &'a str,
     version: Option<&'a str>,
 }
@@ -195,10 +194,7 @@ pub(crate) async fn ensure(
         });
     }
     #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
-    let pid = match process::read_pid(env).await {
-        Ok(pid) => pid.map(Pid::as_raw),
-        Err(_) => None,
-    };
+    let pid = process::read_pid(env).await.unwrap_or_default();
     Ok(Ok(Ready {
         outcome,
         origin: target.origin,
@@ -415,30 +411,57 @@ async fn wait_until(target: &Target, deadline: Instant) -> Result<Probe, Error> 
     }
 }
 
-fn lock(run: &Path) -> Result<Option<Flock<File>>, Error> {
-    DirBuilder::new().recursive(true).mode(0o700).create(run)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(run.join(LOCK_FILE))?;
-    match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-        Ok(held) => Ok(Some(held)),
-        Err((_, Errno::EWOULDBLOCK)) => Ok(None),
-        Err((_, error)) => Err(error.into()),
+fn lock(run: &Path) -> Result<Option<File>, Error> {
+    let mut dir = DirBuilder::new();
+    dir.recursive(true);
+    #[cfg(unix)]
+    dir.mode(0o700);
+    dir.create(run)?;
+    #[cfg(windows)]
+    config::fs::set_private_dir(run)?;
+    let lock_path = run.join(LOCK_FILE);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let file = options.open(&lock_path)?;
+    #[cfg(windows)]
+    config::fs::set_private_file(&lock_path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
     }
 }
 
 fn spawn(env: &Environment, request: Ensure, home: &Path, logs: &Path) -> Result<(), Error> {
     let executable = crate::service::executable()?;
-    DirBuilder::new().recursive(true).mode(0o700).create(logs)?;
-    let output = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(logs.join(LOG_FILE))?;
+    let mut dir = DirBuilder::new();
+    dir.recursive(true);
+    #[cfg(unix)]
+    dir.mode(0o700);
+    dir.create(logs)?;
+    #[cfg(windows)]
+    config::fs::set_private_dir(logs)?;
+    let log_path = logs.join(LOG_FILE);
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let output = options.open(&log_path)?;
+    #[cfg(windows)]
+    config::fs::set_private_file(&log_path)?;
+    spawn_detached(executable, env, request, home, output)
+}
+
+#[cfg(not(windows))]
+fn spawn_detached(
+    executable: std::path::PathBuf,
+    env: &Environment,
+    request: Ensure,
+    home: &Path,
+    output: File,
+) -> Result<(), Error> {
     let mut command = tokio::process::Command::new(executable);
     command.arg("local");
     if let Some(port) = request.port {
@@ -456,8 +479,43 @@ fn spawn(env: &Environment, request: Ensure, home: &Path, logs: &Path) -> Result
         .current_dir(home)
         .stdin(Stdio::null())
         .stdout(output.try_clone()?)
-        .stderr(output)
-        .process_group(0)
-        .spawn()?;
+        .stderr(output);
+    #[cfg(unix)]
+    command.process_group(0);
+    command.spawn()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn spawn_detached(
+    executable: std::path::PathBuf,
+    env: &Environment,
+    request: Ensure,
+    home: &Path,
+    output: File,
+) -> Result<(), Error> {
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    let mut launch = win_custody::Launch::new(executable);
+    launch.arg("local");
+    if let Some(port) = request.port {
+        launch.arg("--port").arg(port.to_string());
+    }
+    if request.no_lan {
+        launch.arg("--no-lan");
+    }
+    if request.no_cloud {
+        launch.arg("--no-cloud");
+    }
+    launch.env_clear();
+    for (key, value) in env.iter() {
+        launch.env(key, value);
+    }
+    launch
+        .current_dir(home)
+        .stdout(&output)
+        .stderr(&output)
+        .create_no_window(true)
+        .creation_flags(CREATE_NEW_PROCESS_GROUP);
+    let _child = launch.spawn()?;
     Ok(())
 }

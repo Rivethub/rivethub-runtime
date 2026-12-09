@@ -1,6 +1,7 @@
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use std::fs::Metadata;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
 use wire::time::TimestampFormat as _;
@@ -170,11 +171,17 @@ impl FileTimes {
     }
 }
 
+#[cfg(unix)]
 fn ctime_ms(metadata: &Metadata) -> i64 {
     metadata
         .ctime()
         .saturating_mul(1000)
         .saturating_add(metadata.ctime_nsec() / 1_000_000)
+}
+
+#[cfg(not(unix))]
+fn ctime_ms(metadata: &Metadata) -> i64 {
+    metadata.modified().map_or(UNKNOWN_TIME, system_ms)
 }
 
 pub(crate) fn from_milliseconds(millis: i64) -> Option<Timestamp> {

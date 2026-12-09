@@ -1,6 +1,8 @@
 #![cfg(test)]
 
-use mcp::transport::{Bearer, bind_unix, serve_tcp, serve_unix};
+use mcp::transport::{Bearer, serve_tcp};
+#[cfg(unix)]
+use mcp::transport::{bind_unix, serve_unix};
 use rmcp::ServiceExt as _;
 use rmcp::model::{CallToolRequestParams, ClientConfig};
 use rmcp::service::{RoleClient, RunningService};
@@ -96,6 +98,7 @@ async fn tcp_auth_client_bridge_and_shutdown() {
     .expect("deadline");
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unix_socket_serves_with_and_without_a_bearer() {
     tokio::time::timeout(Duration::from_secs(15), async {

@@ -66,13 +66,14 @@ pub(super) fn unified_diff(edits: &[FileEdit]) -> String {
         .iter()
         .filter(|edit| edit.is_change())
         .map(|edit| {
-            let name = edit.path.display();
+            let name = edit.path.display().to_string();
+            let separator = if name.starts_with('/') { "" } else { "/" };
             let (old_name, old_text) = match &edit.before {
-                Some(text) => (format!("a{name}"), text.as_str()),
+                Some(text) => (format!("a{separator}{name}"), text.as_str()),
                 None => ("/dev/null".to_owned(), ""),
             };
             let (new_name, new_text) = match &edit.after {
-                Some(text) => (format!("b{name}"), text.as_str()),
+                Some(text) => (format!("b{separator}{name}"), text.as_str()),
                 None => ("/dev/null".to_owned(), ""),
             };
             similar::TextDiff::from_lines(old_text, new_text)
@@ -124,7 +125,7 @@ fn remove(path: &Path) -> Result<(), SetupError> {
 
 fn write_through(path: &Path, text: &str) -> Result<(), SetupError> {
     let target = if path.exists() {
-        fs::canonicalize(path).map_err(|error| io_error(path, error))?
+        config::fs::canonical_path(path).map_err(|error| io_error(path, error))?
     } else {
         path.to_path_buf()
     };

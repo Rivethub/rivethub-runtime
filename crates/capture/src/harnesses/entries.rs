@@ -120,10 +120,18 @@ impl HookCommand {
         parts.extend(self.args.iter().map(String::as_str));
         parts.join(" ")
     }
+
+    pub(super) fn capture_harness(&self) -> Option<String> {
+        capture_hook_harness(&self.invocation())
+    }
 }
 
 fn words(text: &str) -> Vec<String> {
-    text.replace(['"', '\'', '\\'], "")
+    #[cfg(windows)]
+    let cleaned = text.replace(['"', '\''], "");
+    #[cfg(not(windows))]
+    let cleaned = text.replace(['"', '\'', '\\'], "");
+    cleaned
         .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
@@ -131,9 +139,19 @@ fn words(text: &str) -> Vec<String> {
 }
 
 fn is_named(word: &str, binary: &str) -> bool {
-    Path::new(word)
-        .file_name()
-        .is_some_and(|name| name == binary)
+    let Some(name) = Path::new(word).file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        let lower = name.to_ascii_lowercase();
+        let target = binary.to_ascii_lowercase();
+        lower == target || lower.strip_suffix(".exe") == Some(target.as_str())
+    }
+    #[cfg(not(windows))]
+    {
+        name == binary
+    }
 }
 
 fn is_rh(word: &str) -> bool {
@@ -155,16 +173,17 @@ pub(super) fn capture_hook_harness(text: &str) -> Option<String> {
 
 impl HookGroup {
     pub(super) fn runs_capture(&self, harness: &str) -> bool {
-        self.hooks.iter().any(|hook| {
-            capture_hook_harness(&hook.invocation()).is_some_and(|named| named == harness)
-        })
+        self.hooks
+            .iter()
+            .any(|hook| hook.capture_harness().as_deref() == Some(harness))
     }
 
     pub(super) fn is_rh_capture(&self, harness: &str) -> bool {
         !self.hooks.is_empty()
-            && self.hooks.iter().all(|hook| {
-                capture_hook_harness(&hook.invocation()).is_some_and(|named| named == harness)
-            })
+            && self
+                .hooks
+                .iter()
+                .all(|hook| hook.capture_harness().as_deref() == Some(harness))
     }
 }
 
@@ -206,5 +225,49 @@ mod tests {
             Some("codex")
         );
         assert_eq!(capture_hook_harness("other capture hook"), None);
+    }
+
+    #[test]
+    fn exec_form_hook_command_matches_paths_with_spaces() {
+        let claude = HookCommand {
+            command: Some("/home/my user/bin/rh".to_owned()),
+            args: vec!["capture".to_owned(), "hook".to_owned()],
+        };
+        assert_eq!(claude.capture_harness().as_deref(), Some("claude-code"));
+
+        let codex = HookCommand {
+            command: Some("/home/my user/bin/rh".to_owned()),
+            args: vec![
+                "capture".to_owned(),
+                "hook".to_owned(),
+                "--harness".to_owned(),
+                "codex".to_owned(),
+            ],
+        };
+        assert_eq!(codex.capture_harness().as_deref(), Some("codex"));
+
+        let other = HookCommand {
+            command: Some("/home/my user/bin/other".to_owned()),
+            args: vec!["capture".to_owned(), "hook".to_owned()],
+        };
+        assert_eq!(other.capture_harness(), None);
+
+        let wrapped = HookCommand {
+            command: Some("sh".to_owned()),
+            args: vec![
+                "-c".to_owned(),
+                "exec /opt/rh/bin/rh capture hook".to_owned(),
+            ],
+        };
+        assert_eq!(wrapped.capture_harness().as_deref(), Some("claude-code"));
+
+        #[cfg(windows)]
+        {
+            let win_spaced = HookCommand {
+                command: Some(r"C:\Program Files\RivetHub\rh.exe".to_owned()),
+                args: vec!["capture".to_owned(), "hook".to_owned()],
+            };
+            assert_eq!(win_spaced.capture_harness().as_deref(), Some("claude-code"));
+        }
     }
 }

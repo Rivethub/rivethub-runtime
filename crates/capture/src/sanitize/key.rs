@@ -15,7 +15,9 @@ use thiserror::Error;
 const KEY_BYTES: usize = 32;
 const V2_DOMAIN: &[u8] = b"rivethub sanitize mac v2";
 const READ_CAP: u64 = 64;
+#[cfg(unix)]
 const OWNER_ONLY: u32 = 0o600;
+#[cfg(unix)]
 const SHARED_BITS: u32 = 0o077;
 pub const FILE_NAME: &str = "sanitize.key";
 pub const DIR_NAME: &str = "rivethub";
@@ -40,7 +42,16 @@ pub enum KeyError {
     Random { name: &'static str, reason: String },
     #[error("the {name} {path} is not a regular file; move it aside to make a new one")]
     NotRegular { name: &'static str, path: PathBuf },
-    #[error("the {name} {path} is readable by other users (mode {mode:o}); run chmod 600 on it")]
+    #[cfg_attr(
+        windows,
+        error(
+            "the {name} {path} is accessible to other users; restrict its Windows ACL to the current user"
+        )
+    )]
+    #[cfg_attr(
+        not(windows),
+        error("the {name} {path} is readable by other users (mode {mode:o}); run chmod 600 on it")
+    )]
     Shared {
         name: &'static str,
         path: PathBuf,
@@ -209,16 +220,32 @@ impl<'a> PrivateFile<'a> {
         let bytes = fresh()?;
         let temp = path.with_extension(format!("key.{}.tmp", std::process::id()));
         let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
+        options.read(true).write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
             options.mode(OWNER_ONLY);
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            options.share_mode(0);
+        }
         let written = options
             .open(&temp)
             .map_err(|error| self.io(error))
             .and_then(|mut file| {
+                #[cfg(windows)]
+                {
+                    config::fs::set_private_file(&temp).map_err(|error| self.io(error))?;
+                    if config::fs::is_shared_file_handle(&file).map_err(|error| self.io(error))? {
+                        return Err(KeyError::Shared {
+                            name: self.name,
+                            path: temp.clone(),
+                            mode: 0,
+                        });
+                    }
+                }
                 file.write_all(&bytes).map_err(|error| self.io(error))?;
                 file.sync_all().map_err(|error| self.io(error))
             });
@@ -239,6 +266,16 @@ impl<'a> PrivateFile<'a> {
 
     pub fn read(&self) -> Result<Vec<u8>, KeyError> {
         let path = self.path;
+        #[cfg(not(unix))]
+        {
+            let link_meta = std::fs::symlink_metadata(path).map_err(|error| self.io(error))?;
+            if link_meta.file_type().is_symlink() {
+                return Err(KeyError::NotRegular {
+                    name: self.name,
+                    path: path.to_path_buf(),
+                });
+            }
+        }
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -267,6 +304,14 @@ impl<'a> PrivateFile<'a> {
                     mode,
                 });
             }
+        }
+        #[cfg(windows)]
+        if config::fs::is_shared_file_handle(&file).map_err(|error| self.io(error))? {
+            return Err(KeyError::Shared {
+                name: self.name,
+                path: path.to_path_buf(),
+                mode: 0,
+            });
         }
         let mut found = Vec::new();
         file.take(self.cap)

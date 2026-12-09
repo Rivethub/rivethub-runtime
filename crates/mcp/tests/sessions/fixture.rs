@@ -366,9 +366,14 @@ pub(crate) async fn node(
     decide: Option<DecideMode>,
 ) -> Node {
     let directory = tempfile::tempdir().expect("directory");
-    let home = directory.path().join("home");
-    let share = home.join(".local/share/rivethub/share");
-    let outside = directory.path().join("outside");
+    let root = config::fs::canonical_path(directory.path()).expect("canonical tempdir");
+    let home = root.join("home");
+    let share = home
+        .join(".local")
+        .join("share")
+        .join("rivethub")
+        .join("share");
+    let outside = root.join("outside");
     std::fs::create_dir_all(&home).expect("home");
     std::fs::create_dir_all(&outside).expect("outside");
     let store = Arc::new(FakeMemoryStore::default());

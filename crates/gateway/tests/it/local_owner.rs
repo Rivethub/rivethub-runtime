@@ -1,4 +1,6 @@
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::sync::Arc;
 
@@ -19,6 +21,7 @@ use crate::common;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+#[cfg(unix)]
 fn mode_of(path: &std::path::Path) -> TestResult<u32> {
     Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
 }
@@ -29,6 +32,7 @@ fn the_token_file_is_created_once_with_owner_only_mode_and_reused() -> TestResul
     let state = dir.path().join("state");
     let first = LocalOwner::load_or_create(&state)?;
     let path = token_path(&state);
+    #[cfg(unix)]
     assert_eq!(mode_of(&path)?, 0o600);
     let written = std::fs::read_to_string(&path)?;
     assert_eq!(written, first.current().expose());
@@ -50,6 +54,7 @@ fn a_missing_file_reads_as_no_token_and_no_file_is_made_by_reading() -> TestResu
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symlinked_token_file_is_refused() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -65,6 +70,7 @@ fn a_symlinked_token_file_is_refused() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn a_group_or_world_readable_token_file_is_refused() -> TestResult {
     for mode in [0o640, 0o604, 0o644, 0o660] {
@@ -85,6 +91,37 @@ fn a_group_or_world_readable_token_file_is_refused() -> TestResult {
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+fn a_shared_windows_acl_token_file_is_refused_and_created_files_strip_inheritance() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let state = dir.path().join("shared-state");
+    std::fs::create_dir(&state)?;
+    let grant_dir = std::process::Command::new("icacls")
+        .arg(&state)
+        .args(["/grant", "*S-1-1-0:(OI)(CI)(R)", "/q"])
+        .output()?;
+    assert!(grant_dir.status.success());
+
+    let owner = LocalOwner::load_or_create(&state)?;
+    let path = token_path(&state);
+    assert!(!config::fs::is_shared_file(&path)?);
+    assert!(read_token(&state)?.is_some());
+
+    let grant_file = std::process::Command::new("icacls")
+        .arg(&path)
+        .args(["/grant", "*S-1-1-0:(R)", "/q"])
+        .output()?;
+    assert!(grant_file.status.success());
+    assert!(matches!(
+        LocalOwner::load_or_create(&state),
+        Err(TokenError::Shared { .. })
+    ));
+    assert!(matches!(read_token(&state), Err(TokenError::Shared { .. })));
+    drop(owner);
+    Ok(())
+}
+
 #[test]
 fn a_directory_in_place_of_the_file_is_refused() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -101,7 +138,7 @@ fn a_token_file_that_is_not_32_base64url_bytes_is_refused() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = token_path(dir.path());
     std::fs::write(&path, "short")?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    config::fs::set_private_file(&path)?;
     assert!(matches!(
         LocalOwner::load_or_create(dir.path()),
         Err(TokenError::Malformed { .. })
@@ -121,6 +158,7 @@ fn rotation_replaces_the_file_atomically_and_the_old_token_stops_verifying() -> 
     assert!(!owner.verify(old.expose()));
     assert!(owner.verify(fresh.expose()));
     let path = token_path(dir.path());
+    #[cfg(unix)]
     assert_eq!(mode_of(&path)?, 0o600);
     assert_eq!(std::fs::read_to_string(&path)?, fresh.expose());
     let leftovers = std::fs::read_dir(dir.path())?

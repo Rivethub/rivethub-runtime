@@ -32,27 +32,26 @@ kept\tKept\t{sha}\t2026-10-10 12:00:00+00\t2026-10-10 12:00:00+00
     std::fs::write(
         &config,
         format!(
-            "memory:\n  backend: sqlite\n  sqlite:\n    path: {}\n    wiki_dir: {}\n",
+            "memory:\n  backend: sqlite\n  sqlite:\n    path: '{}'\n    wiki_dir: '{}'\n",
             database.display(),
             wiki.display()
         ),
     )?;
     let database_arg = database.to_str().ok_or("database path is not utf-8")?;
     let dump_arg = dump.to_str().ok_or("dump path is not utf-8")?;
-    let output = tokio::time::timeout(
-        Duration::from_secs(60),
-        TokioCommand::new(env!("CARGO_BIN_EXE_rh"))
-            .args(["memory", "import", "--sqlite", database_arg, dump_arg])
-            .env_clear()
-            .env("HOME", home.path())
-            .env("RIVETHUB_CONFIG", &config)
-            .env("RIVETHUB_SHARED_DIR", shared.path())
-            .env("PATH", "/usr/bin:/bin")
-            .env("TOKIO_WORKER_THREADS", "2")
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await??;
+    let mut command = TokioCommand::new(env!("CARGO_BIN_EXE_rh"));
+    command
+        .args(["memory", "import", "--sqlite", database_arg, dump_arg])
+        .env_clear()
+        .env("HOME", home.path())
+        .env("RIVETHUB_CONFIG", &config)
+        .env("RIVETHUB_SHARED_DIR", shared.path())
+        .env("TOKIO_WORKER_THREADS", "2")
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.env("PATH", "/usr/bin:/bin");
+    crate::process::preserve_system_env(&mut command);
+    let output = tokio::time::timeout(Duration::from_secs(60), command.output()).await??;
     assert!(
         output.status.success(),
         "{}",

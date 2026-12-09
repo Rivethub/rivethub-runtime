@@ -164,19 +164,23 @@ fn package_capture(dir: &Path) -> bool {
 }
 
 fn link_has_marker(dir: &Path, spec: &str) -> bool {
+    if let Some(path) = file_url(spec) {
+        return contains_marker(&path);
+    }
     let Some(raw) = spec
         .strip_prefix("link:")
         .or_else(|| spec.strip_prefix("file:"))
     else {
         return false;
     };
-    let raw = raw.strip_prefix("file://").unwrap_or(raw);
-    let path = Path::new(raw);
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        dir.join(path)
-    };
+    let path = file_url(raw).unwrap_or_else(|| {
+        let candidate = Path::new(raw);
+        if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            dir.join(candidate)
+        }
+    });
     contains_marker(&path)
 }
 
@@ -207,7 +211,11 @@ fn patch_mentions(dir: &Path, capture: bool) -> bool {
 }
 
 fn bare_module(dir: &Path, name: &str) -> Option<PathBuf> {
-    if name.starts_with('.') || name.starts_with('/') || name.starts_with("file:") {
+    if name.starts_with('.')
+        || name.starts_with('/')
+        || name.starts_with("file:")
+        || Path::new(name).is_absolute()
+    {
         return None;
     }
     Some(dir.join("node_modules").join(name))
@@ -228,6 +236,14 @@ fn resolved_plugin(base: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn file_url(name: &str) -> Option<PathBuf> {
+    if !name.starts_with("file://") {
+        return None;
+    }
+    if let Ok(parsed) = url::Url::parse(name)
+        && let Ok(path) = parsed.to_file_path()
+    {
+        return Some(path);
+    }
     let rest = name.strip_prefix("file://")?;
     let path = rest.strip_prefix("//localhost").unwrap_or(rest);
     if path.starts_with("//") {

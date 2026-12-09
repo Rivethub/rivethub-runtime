@@ -1,29 +1,18 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::extract::{Path, Query, State};
+use axum::Json;
 use axum::http::StatusCode;
-use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use kernel::plugins::{self, PluginToolError, PluginTools};
-use serde::Deserialize;
-use sha2::{Digest as _, Sha256};
-use subtle::ConstantTimeEq as _;
-use tokio::net::UnixListener;
-use tokio_util::sync::CancellationToken;
 use wire::gateway::GatewayError;
 use wire::plugin::host::{self, PluginState, PluginToolEntry, PluginToolList};
 use wire::plugin::process::{self, PluginToolCall, PluginToolResult};
 use wire::plugin::{PluginId, ToolName, manifest};
 
 use super::PluginHost;
-use crate::extract::Body;
 
 const TOOL_TIMEOUT: Duration = Duration::from_secs(120);
-const LIST_WAIT: Duration = Duration::from_secs(60);
 
 #[async_trait]
 impl PluginTools for PluginHost {
@@ -152,82 +141,114 @@ impl PluginHost {
     }
 }
 
-impl PluginHost {}
+#[cfg(unix)]
+pub(super) use unix::{issue, serve};
 
-#[derive(Debug, Deserialize)]
-struct ListQuery {
-    after: Option<u64>,
-}
+#[cfg(unix)]
+mod unix {
+    use std::sync::Arc;
+    use std::time::Duration;
 
-pub(super) async fn issue(path: &std::path::Path) -> Result<[u8; 32], super::HostError> {
-    let mut secret = [0_u8; 32];
-    getrandom::fill(&mut secret).map_err(|error| std::io::Error::other(error.to_string()))?;
-    let token = hex::encode(secret);
-    super::registry::write_private(path, token.as_bytes()).await?;
-    Ok(Sha256::digest(token.as_bytes()).into())
-}
+    use axum::extract::{Path, Query, State};
+    use axum::http::StatusCode;
+    use axum::middleware::{self, Next};
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use serde::Deserialize;
+    use sha2::{Digest as _, Sha256};
+    use subtle::ConstantTimeEq as _;
+    use tokio::net::UnixListener;
+    use tokio_util::sync::CancellationToken;
+    use wire::gateway::GatewayError;
+    use wire::plugin::process::PluginToolCall;
 
-async fn holder(
-    State(host): State<Arc<PluginHost>>,
-    request: axum::extract::Request,
-    next: Next,
-) -> Response {
-    let held = match (crate::auth::bearer(request.headers()), host.tools_key.get()) {
-        (Some(token), Some(key)) => {
-            let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-            bool::from(digest.ct_eq(key))
+    use super::{PluginHost, tool_error};
+    use crate::extract::Body;
+
+    const LIST_WAIT: Duration = Duration::from_secs(60);
+
+    #[derive(Debug, Deserialize)]
+    struct ListQuery {
+        after: Option<u64>,
+    }
+
+    pub(in crate::plugins) async fn issue(
+        path: &std::path::Path,
+    ) -> Result<[u8; 32], super::super::HostError> {
+        let mut secret = [0_u8; 32];
+        getrandom::fill(&mut secret).map_err(|error| std::io::Error::other(error.to_string()))?;
+        let token = hex::encode(secret);
+        super::super::registry::write_private(path, token.as_bytes()).await?;
+        Ok(Sha256::digest(token.as_bytes()).into())
+    }
+
+    async fn holder(
+        State(host): State<Arc<PluginHost>>,
+        request: axum::extract::Request,
+        next: Next,
+    ) -> Response {
+        let held = match (crate::auth::bearer(request.headers()), host.tools_key.get()) {
+            (Some(token), Some(key)) => {
+                let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+                bool::from(digest.ct_eq(key))
+            }
+            (Some(_) | None, _) => false,
+        };
+        if held {
+            next.run(request).await
+        } else {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(GatewayError::new("the tools socket needs its token").code("unauthorized")),
+            )
+                .into_response()
         }
-        (Some(_) | None, _) => false,
-    };
-    if held {
-        next.run(request).await
-    } else {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(GatewayError::new("the tools socket needs its token").code("unauthorized")),
-        )
-            .into_response()
     }
-}
 
-pub(super) async fn serve(host: Arc<PluginHost>, listener: UnixListener, stop: CancellationToken) {
-    let router = Router::new()
-        .route("/tools", get(list))
-        .route("/tools/{name}", post(call))
-        .layer(middleware::from_fn_with_state(Arc::clone(&host), holder))
-        .with_state(host);
-    if let Err(error) = axum::serve(listener, router)
-        .with_graceful_shutdown(stop.cancelled_owned())
-        .await
-    {
-        tracing::error!(%error, "plug-in tools socket stopped");
-    }
-}
-
-async fn list(State(host): State<Arc<PluginHost>>, Query(query): Query<ListQuery>) -> Response {
-    if let Some(seen) = query.after
-        && *host.tools.borrow() == seen
-    {
-        let waited = tokio::time::timeout(LIST_WAIT, host.changed_after(seen)).await;
-        if let Err(elapsed) = waited {
-            tracing::trace!(%elapsed, "plug-in tool list unchanged");
+    pub(in crate::plugins) async fn serve(
+        host: Arc<PluginHost>,
+        listener: UnixListener,
+        stop: CancellationToken,
+    ) {
+        let router = Router::new()
+            .route("/tools", get(list))
+            .route("/tools/{name}", post(call))
+            .layer(middleware::from_fn_with_state(Arc::clone(&host), holder))
+            .with_state(host);
+        if let Err(error) = axum::serve(listener, router)
+            .with_graceful_shutdown(stop.cancelled_owned())
+            .await
+        {
+            tracing::error!(%error, "plug-in tools socket stopped");
         }
     }
-    Json(host.listed()).into_response()
-}
 
-async fn call(
-    State(host): State<Arc<PluginHost>>,
-    Path(name): Path<String>,
-    Body(request): Body<PluginToolCall>,
-) -> Response {
-    let answered = match kernel::plugins::split_tool_name(&name) {
-        Ok((plugin, tool)) => host.called(&plugin, &tool, request).await,
-        Err(error) => Err(error),
-    };
-    match answered {
-        Ok(result) => Json(result).into_response(),
-        Err(error) => tool_error(&error),
+    async fn list(State(host): State<Arc<PluginHost>>, Query(query): Query<ListQuery>) -> Response {
+        if let Some(seen) = query.after
+            && *host.tools.borrow() == seen
+        {
+            let waited = tokio::time::timeout(LIST_WAIT, host.changed_after(seen)).await;
+            if let Err(elapsed) = waited {
+                tracing::trace!(%elapsed, "plug-in tool list unchanged");
+            }
+        }
+        Json(host.listed()).into_response()
+    }
+
+    async fn call(
+        State(host): State<Arc<PluginHost>>,
+        Path(name): Path<String>,
+        Body(request): Body<PluginToolCall>,
+    ) -> Response {
+        let answered = match kernel::plugins::split_tool_name(&name) {
+            Ok((plugin, tool)) => host.called(&plugin, &tool, request).await,
+            Err(error) => Err(error),
+        };
+        match answered {
+            Ok(result) => Json(result).into_response(),
+            Err(error) => tool_error(&error),
+        }
     }
 }
 

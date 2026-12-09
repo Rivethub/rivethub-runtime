@@ -245,7 +245,7 @@ async fn first_run(
     env: &config::Environment,
     args: &[&str],
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let home = env.home().ok_or("no HOME")?.to_owned();
+    let home = env.home().ok_or("no HOME")?;
     let cli =
         Cli::parse_args(args.iter().map(|arg| (*arg).into())).map_err(|report| report.stderr)?;
     let dispatch = cli::dispatch(cli, env, &tokio_util::sync::CancellationToken::new()).await;

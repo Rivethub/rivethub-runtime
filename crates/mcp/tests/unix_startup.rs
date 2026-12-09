@@ -1,4 +1,4 @@
-#![cfg(test)]
+#![cfg(all(test, unix))]
 
 use mcp::{Error, transport::bind_unix};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};

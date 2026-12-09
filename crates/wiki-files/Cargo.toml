@@ -11,6 +11,7 @@ rust-version.workspace = true
 git-fault = []
 
 [dependencies]
+dunce = { workspace = true }
 jiff = { workspace = true }
 kernel = { workspace = true }
 parking_lot = { workspace = true }

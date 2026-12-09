@@ -293,13 +293,73 @@ pub(crate) fn resolve_program(
     {
         return Ok(None);
     }
+    #[cfg(windows)]
+    let extensions = pathext_extensions();
     if program.is_absolute() {
+        #[cfg(windows)]
+        return probe_candidate(program, &extensions);
+        #[cfg(not(windows))]
         return Ok(is_file(program)?.then(|| program.to_owned()));
     }
     for directory in search {
         let candidate = directory.join(program);
+        #[cfg(windows)]
+        if let Some(found) = probe_candidate(&candidate, &extensions)? {
+            return Ok(Some(found));
+        }
+        #[cfg(not(windows))]
         if is_file(&candidate)? {
             return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(windows)]
+fn pathext_extensions() -> Vec<String> {
+    let env = config::Environment::from_process();
+    let raw = env.text("PATHEXT").unwrap_or(".COM;.EXE;.BAT;.CMD");
+    let list: Vec<String> = raw
+        .split(';')
+        .map(str::trim)
+        .filter(|ext| !ext.is_empty())
+        .map(|ext| {
+            if ext.starts_with('.') {
+                ext.to_owned()
+            } else {
+                format!(".{ext}")
+            }
+        })
+        .collect();
+    if list.is_empty() {
+        vec![
+            ".COM".to_owned(),
+            ".EXE".to_owned(),
+            ".BAT".to_owned(),
+            ".CMD".to_owned(),
+        ]
+    } else {
+        list
+    }
+}
+
+#[cfg(windows)]
+fn probe_candidate(
+    candidate: &Path,
+    extensions: &[String],
+) -> Result<Option<PathBuf>, std::io::Error> {
+    if is_file(candidate)? {
+        return Ok(Some(candidate.to_owned()));
+    }
+    if candidate.extension().is_some() {
+        return Ok(None);
+    }
+    for extension in extensions {
+        let mut with_ext = candidate.as_os_str().to_os_string();
+        with_ext.push(extension);
+        let path = PathBuf::from(with_ext);
+        if is_file(&path)? {
+            return Ok(Some(path));
         }
     }
     Ok(None)

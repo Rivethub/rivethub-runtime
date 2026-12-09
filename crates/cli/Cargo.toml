@@ -33,7 +33,6 @@ config = { workspace = true }
 gateway = { workspace = true }
 mcp = { workspace = true }
 migrate = { workspace = true }
-nix = { workspace = true, features = ["hostname"] }
 opener.workspace = true
 regex = { workspace = true }
 reqwest = { workspace = true }
@@ -53,6 +52,16 @@ uuid = { workspace = true }
 sqlx = { workspace = true, features = ["macros"] }
 tracing-subscriber = { workspace = true }
 wire = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["hostname"] }
+
+[target.'cfg(windows)'.dependencies]
+file-id = { workspace = true }
+fs4 = { workspace = true }
+netstat2 = { workspace = true }
+sysinfo = { workspace = true }
+win-custody = { workspace = true }
 
 [dev-dependencies]
 half = { workspace = true }

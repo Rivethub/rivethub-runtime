@@ -358,6 +358,14 @@ fn first_workspace_path(raw: &str) -> Option<String> {
     #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
     let uris = serde_json::from_str::<Vec<String>>(raw).ok()?;
     uris.into_iter().find_map(|uri| {
+        if let Ok(parsed) = url::Url::parse(&uri)
+            && parsed.scheme() == "file"
+            && let Ok(path) = parsed.to_file_path()
+        {
+            let text = path.to_string_lossy();
+            let trimmed = text.trim();
+            return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        }
         let stripped = uri.strip_prefix("file://").unwrap_or(&uri).trim();
         (!stripped.is_empty()).then(|| stripped.to_owned())
     })

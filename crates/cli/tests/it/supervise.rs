@@ -1,19 +1,30 @@
 use crate::support;
 
+#[cfg(unix)]
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::time::Duration;
 
+use cli::Exit;
+#[cfg(unix)]
 use cli::ServiceRoot;
-use cli::supervise::{Supervision, SupervisionEvent};
-use cli::{Cli, Dispatch, Exit};
+#[cfg(unix)]
+use cli::supervise::{StopSignal, Supervision, SupervisionEvent};
+#[cfg(unix)]
+use cli::{Cli, Dispatch};
+#[cfg(unix)]
 use kernel::queue::WorkerRole;
-use nix::sys::signal::Signal;
 use support::{config, environment, home, run};
+#[cfg(unix)]
 use tokio::sync::mpsc::UnboundedReceiver;
+#[cfg(unix)]
 use tokio_util::sync::CancellationToken;
 
+#[cfg(unix)]
 const BASE: &str = "\
 runtime:\n  \
   workspace: /home/user/work\n  \
@@ -102,6 +113,7 @@ async fn another_owner_is_refused_with_the_state_messages() {
     claim.release().expect("release");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_symlinked_state_directory_is_refused() {
     let home = home();
@@ -122,6 +134,7 @@ async fn a_symlinked_state_directory_is_refused() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn service_roots_keep_their_config_flag() {
     let home = home();
@@ -152,6 +165,7 @@ async fn service_roots_keep_their_config_flag() {
     assert_eq!(got, path);
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_crashing_root_waits_one_second_then_two() {
     let home = home();
@@ -181,6 +195,7 @@ async fn a_crashing_root_waits_one_second_then_two() {
     assert!(!pid_path(&home).exists());
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn backoff_resets_after_a_minute_of_uptime() {
     let home = home();
@@ -239,6 +254,7 @@ async fn backoff_resets_after_a_minute_of_uptime() {
     task.await.expect("join").expect("shutdown");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn shutdown_forwards_sigterm_and_removes_the_pid_file() {
     let home = home();
@@ -279,7 +295,7 @@ async fn shutdown_forwards_sigterm_and_removes_the_pid_file() {
     let (root, signal) =
         require_stopped(next_event(&mut events).await.expect("stop")).expect("stopped");
     assert_eq!(root, ServiceRoot::Gateway);
-    assert_eq!(signal, Signal::SIGTERM);
+    assert_eq!(signal, StopSignal::Terminate);
     let report = task.await.expect("join").expect("shutdown");
     assert_eq!(report.exit, Exit::Ok);
     assert_eq!(report.stdout, "");
@@ -287,6 +303,7 @@ async fn shutdown_forwards_sigterm_and_removes_the_pid_file() {
     assert_eq!(std::fs::read_to_string(marker).expect("marker"), "termed\n");
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_child_that_ignores_sigterm_is_killed_after_the_grace() {
     let home = home();
@@ -313,11 +330,12 @@ async fn a_child_that_ignores_sigterm_is_killed_after_the_grace() {
     shutdown.cancel();
     let (_root, signal) =
         require_stopped(next_event(&mut events).await.expect("stop")).expect("stopped");
-    assert_eq!(signal, Signal::SIGKILL);
+    assert_eq!(signal, StopSignal::Kill);
     task.await.expect("join").expect("shutdown");
     assert!(!pid_path(&home).exists());
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn configured_roots_are_spawned_with_the_resolved_config() {
     let home = home();
@@ -380,6 +398,7 @@ async fn configured_roots_are_spawned_with_the_resolved_config() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn an_empty_service_set_holds_the_pid_until_shutdown() {
     let quiet = support::home();
@@ -411,6 +430,7 @@ async fn an_empty_service_set_holds_the_pid_until_shutdown() {
     assert!(!marker.exists());
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn an_explicit_config_path_is_the_one_children_receive() {
     let home = home();
@@ -426,6 +446,7 @@ async fn an_explicit_config_path_is_the_one_children_receive() {
     task.await.expect("join").expect("shutdown");
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_program_that_cannot_spawn_still_removes_the_pid_file() {
     let home = home();
@@ -438,6 +459,7 @@ async fn a_program_that_cannot_spawn_still_removes_the_pid_file() {
     assert!(!pid_path(&home).exists());
 }
 
+#[cfg(unix)]
 fn drive(
     home: &tempfile::TempDir,
     program: &Path,
@@ -459,12 +481,14 @@ fn drive(
     (task, receiver)
 }
 
+#[cfg(unix)]
 async fn next_event(
     events: &mut UnboundedReceiver<SupervisionEvent>,
 ) -> Result<SupervisionEvent, &'static str> {
     events.recv().await.ok_or("observer stayed open")
 }
 
+#[cfg(unix)]
 async fn wait_delay(events: &mut UnboundedReceiver<SupervisionEvent>) -> Result<Duration, String> {
     match next_event(events).await.map_err(ToOwned::to_owned)? {
         SupervisionEvent::Waiting { delay, .. } => Ok(delay),
@@ -475,6 +499,7 @@ async fn wait_delay(events: &mut UnboundedReceiver<SupervisionEvent>) -> Result<
     }
 }
 
+#[cfg(unix)]
 fn require_spawned(event: SupervisionEvent) -> Result<(ServiceRoot, Vec<OsString>), String> {
     match event {
         SupervisionEvent::Spawned { root, arguments } => Ok((root, arguments)),
@@ -483,7 +508,8 @@ fn require_spawned(event: SupervisionEvent) -> Result<(ServiceRoot, Vec<OsString
     }
 }
 
-fn require_stopped(event: SupervisionEvent) -> Result<(ServiceRoot, Signal), String> {
+#[cfg(unix)]
+fn require_stopped(event: SupervisionEvent) -> Result<(ServiceRoot, StopSignal), String> {
     match event {
         SupervisionEvent::Stopped { root, signal } => Ok((root, signal)),
         SupervisionEvent::Spawned { root, arguments } => {
@@ -493,6 +519,7 @@ fn require_stopped(event: SupervisionEvent) -> Result<(ServiceRoot, Signal), Str
     }
 }
 
+#[cfg(unix)]
 fn require_gateway(dispatch: Dispatch) -> Result<PathBuf, String> {
     match dispatch {
         Dispatch::Gateway {
@@ -513,6 +540,7 @@ fn require_gateway(dispatch: Dispatch) -> Result<PathBuf, String> {
     }
 }
 
+#[cfg(unix)]
 fn require_worker(dispatch: Dispatch) -> Result<(workers::ProcessRole, PathBuf), String> {
     match dispatch {
         Dispatch::Worker {
@@ -534,6 +562,7 @@ fn require_worker(dispatch: Dispatch) -> Result<(workers::ProcessRole, PathBuf),
     }
 }
 
+#[cfg(unix)]
 fn write_script(dir: &Path, name: &str, body: &str) -> Result<PathBuf, std::io::Error> {
     let path = dir.join(name);
     std::fs::write(&path, format!("#!/bin/sh\n{body}"))?;
@@ -543,26 +572,32 @@ fn write_script(dir: &Path, name: &str, body: &str) -> Result<PathBuf, std::io::
     Ok(path)
 }
 
+#[cfg(unix)]
 fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
 }
 
+#[cfg(unix)]
 fn config_path(home: &tempfile::TempDir) -> PathBuf {
     home.path().join(".rivethub/config.yaml")
 }
 
+#[cfg(unix)]
 fn pid_path(home: &tempfile::TempDir) -> PathBuf {
     home.path().join(".rivethub/rivethub.pid")
 }
 
+#[cfg(unix)]
 fn gateway_args(config: &Path) -> Vec<OsString> {
     argv(&["gateway", "--config"], config)
 }
 
+#[cfg(unix)]
 fn worker_args(role: &str, config: &Path) -> Vec<OsString> {
     argv(&["worker", "--role", role, "--config"], config)
 }
 
+#[cfg(unix)]
 fn argv(parts: &[&str], config: &Path) -> Vec<OsString> {
     let mut arguments: Vec<OsString> = parts.iter().copied().map(OsString::from).collect();
     arguments.push(config.as_os_str().to_owned());

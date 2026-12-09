@@ -1,7 +1,8 @@
 #[cfg_attr(dylint_lib = "rr_lints", expect(jsmodel))]
 pub(super) const TEMPLATE: &str = r"import { spawn } from 'node:child_process'
 
-const COMMAND = '__COMMAND__'
+const RH_PATH = '__RH_PATH__'
+const ARGS = 'capture hook --harness dsh'.split(' ')
 
 export const name = 'rivethub-capture'
 export const inject = ['sessions']
@@ -15,11 +16,14 @@ function capture(id, event, cwd, eventId) {
       cwd: typeof cwd === 'string' ? cwd : undefined,
       event_id: eventId,
     })
-    const child = spawn('bash', ['-c', COMMAND, 'rh-capture', payload], {
-      stdio: 'ignore',
+    const child = spawn(RH_PATH, ARGS, {
+      stdio: ['pipe', 'ignore', 'ignore'],
       detached: true,
+      windowsHide: true,
     })
     child.on('error', () => {})
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(payload)
     child.unref()
   } catch {}
 }

@@ -1,5 +1,6 @@
 use jiff::Timestamp;
 use std::net::SocketAddr;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -364,8 +365,11 @@ async fn a_fresh_install_has_an_id_and_privacy_defaults_in_an_owner_only_file() 
         }
     );
     let files = AccountFiles::new(&root.path().join("state"));
-    let mode = std::fs::metadata(files.install())?.permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        let mode = std::fs::metadata(files.install())?.permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     let first = files.read()?.ok_or("install state missing")?.install_id;
     assert_eq!(first.get_version_num(), 4);
     drop(node);

@@ -5,7 +5,9 @@ all-features = true
 version = 2
 yanked = "deny"
 unmaintained = "workspace"
-ignore = []
+ignore = [
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 (via age's x25519-dalek) selects the AVX-512 backend only on nightly builds; rh builds on stable 1.99.0, and x25519 x-only multiplication is unaffected. Drop once age moves to curve25519-dalek >= 5.1.0." },
+]
 
 [licenses]
 version = 2
@@ -24,7 +26,7 @@ deny = [
   { crate = "openssl-sys" },
   { crate = "native-tls" },
   { crate = "ring" },
-  { crate = "anyhow", wrappers = ["agent-client-protocol", "agent-client-protocol-schema"] },
+  { crate = "anyhow", wrappers = ["agent-client-protocol", "agent-client-protocol-schema", "netlink-packet-core", "netlink-packet-sock-diag", "netlink-packet-utils"] },
   { crate = "async-std" },
   { crate = "tmux_interface" },
 

@@ -256,7 +256,8 @@ pub fn load() -> Result<Ruleset, RuleError> {
     let ours = parse(RIVETHUB, RIVETHUB_FILE)?;
     let theirs = parse(GITLEAKS, GITLEAKS_FILE)?;
     let upstream = ours.gitleaks.ok_or(RuleError::Unpinned)?;
-    let found = hex::encode(Sha256::digest(GITLEAKS.as_bytes()));
+    let gitleaks = GITLEAKS.replace("\r\n", "\n");
+    let found = hex::encode(Sha256::digest(gitleaks.as_bytes()));
     if found != upstream.sha256 {
         return Err(RuleError::Pin {
             found,

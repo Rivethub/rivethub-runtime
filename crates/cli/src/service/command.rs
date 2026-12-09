@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::process::{ExitStatus, Stdio};
 
@@ -22,15 +23,17 @@ pub(crate) async fn capture(
     if shutdown.is_cancelled() {
         return Err(ServiceError::Cancelled);
     }
-    command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command
         .spawn()
         .map_err(|source| ServiceError::Process { program, source })?;
-    let pid = child.id().ok_or(ServiceError::Pipe)?;
-    let group = nix::unistd::Pid::from_raw(i32::try_from(pid)?);
+    #[cfg(unix)]
+    let group = {
+        let pid = child.id().ok_or(ServiceError::Pipe)?;
+        nix::unistd::Pid::from_raw(i32::try_from(pid)?)
+    };
     let stdout = child.stdout.take().ok_or(ServiceError::Pipe)?;
     let stderr = child.stderr.take().ok_or(ServiceError::Pipe)?;
     let output = async {
@@ -52,10 +55,13 @@ pub(crate) async fn capture(
     tokio::select! {
         biased;
         () = shutdown.cancelled() => {
+            #[cfg(unix)]
             match nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL) {
                 Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(ServiceError::Account(error.into())),
             }
+            #[cfg(not(unix))]
+            child.kill().await.map_err(|source| ServiceError::Process { program, source })?;
             child.wait().await.map_err(|source| ServiceError::Process { program, source })?;
             Err(ServiceError::Cancelled)
         }
@@ -104,11 +110,14 @@ pub(crate) async fn follow(
         }
         result = child.wait() => result.map_err(|source| ServiceError::Process { program, source })?,
     };
+    #[cfg(unix)]
     let exit = if status.signal() == Some(nix::sys::signal::Signal::SIGINT as i32) {
         Exit::Ok
     } else {
         exit(status)?
     };
+    #[cfg(not(unix))]
+    let exit = exit(status)?;
     Ok(Report {
         stdout: String::new(),
         stderr: String::new(),

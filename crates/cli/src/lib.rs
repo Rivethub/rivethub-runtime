@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 pub use error::Error;
 pub use exit::Exit;
 pub use local::Prepared;
+pub use process::{stop_marker_path, stop_marker_triggered, write_stop_marker};
 pub use roots::ServiceRoot;
 pub use status::recall_origin;
 pub use tree::{Cli, Command, ConfigCommand};
@@ -182,7 +183,7 @@ async fn command_dispatch(
         Command::Status { json } => facts::status(env, json).await,
         Command::Tls { command } => facts::tls_command(command, env).await,
         Command::Stop => process::stop(env).await,
-        Command::Service { command } => service::Scope::for_uid(nix::unistd::geteuid().as_raw())
+        Command::Service { command } => service::Scope::current()
             .run(command, env, shutdown)
             .await
             .map_err(Error::from),
@@ -199,13 +200,7 @@ async fn command_dispatch(
         )
         .await),
         Command::Logs { args } => {
-            logs::execute(
-                service::Scope::for_uid(nix::unistd::geteuid().as_raw()),
-                &args,
-                env,
-                shutdown,
-            )
-            .await
+            logs::execute(service::Scope::current(), &args, env, shutdown).await
         }
     }
     .map(Dispatch::Complete)

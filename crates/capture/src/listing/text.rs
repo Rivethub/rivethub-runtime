@@ -7,7 +7,11 @@ const PASTE_OPEN: &str = "<pasted_content id=\"";
 const PASTE_CLOSE: &str = "</pasted_content";
 
 pub(crate) fn segment_safe(value: &str) -> bool {
-    !value.is_empty() && !value.contains('/') && !value.contains("..") && value != "."
+    !value.is_empty()
+        && !value.contains('/')
+        && !value.contains('\\')
+        && !value.contains("..")
+        && value != "."
 }
 
 pub(crate) fn is_uuid(value: &str) -> bool {

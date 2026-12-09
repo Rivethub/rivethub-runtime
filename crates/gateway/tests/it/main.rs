@@ -13,7 +13,9 @@ mod harness_setup;
 mod local_owner;
 mod memory_api;
 mod model_calls;
+#[cfg(unix)]
 mod plugin_creator;
+#[cfg(unix)]
 mod plugin_security;
 mod plugin_support;
 mod plugins;

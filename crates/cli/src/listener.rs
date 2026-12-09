@@ -1,5 +1,54 @@
 use crate::Error;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LocalOwner {
+    #[cfg(unix)]
+    uid: u32,
+    #[cfg(not(unix))]
+    foreign: bool,
+}
+
+impl LocalOwner {
+    pub(crate) fn current() -> Self {
+        #[cfg(unix)]
+        {
+            Self {
+                uid: nix::unistd::getuid().as_raw(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self { foreign: false }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn other() -> Self {
+        #[cfg(unix)]
+        {
+            Self {
+                uid: nix::unistd::getuid().as_raw().wrapping_add(1),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self { foreign: true }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_current(self) -> bool {
+        #[cfg(unix)]
+        {
+            self.uid == nix::unistd::getuid().as_raw()
+        }
+        #[cfg(not(unix))]
+        {
+            !self.foreign
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
     Ours,
@@ -7,8 +56,10 @@ pub(crate) enum Verdict {
     Absent,
 }
 
+#[cfg(any(target_os = "linux", test))]
 const LISTEN: &str = "0A";
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn judge(tables: &[&str], port: u16, uid: u32) -> Verdict {
     let suffix = format!(":{port:04X}");
     let mut ours = false;
@@ -34,17 +85,17 @@ pub(crate) fn judge(tables: &[&str], port: u16, uid: u32) -> Verdict {
 }
 
 #[cfg(target_os = "linux")]
-async fn verdict(port: u16, uid: u32) -> Result<Verdict, Error> {
+async fn verdict(port: u16, owner: LocalOwner) -> Result<Verdict, Error> {
     let v4 = tokio::fs::read_to_string("/proc/net/tcp").await?;
     let v6 = match tokio::fs::read_to_string("/proc/net/tcp6").await {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error.into()),
     };
-    Ok(judge(&[&v4, &v6], port, uid))
+    Ok(judge(&[&v4, &v6], port, owner.uid))
 }
 
-#[cfg(any(not(target_os = "linux"), test))]
+#[cfg(any(all(unix, not(target_os = "linux")), test))]
 pub(crate) fn judge_lsof(output: &str, uid: u32) -> Verdict {
     let mut owner: Option<u32> = None;
     let mut ours = false;
@@ -72,19 +123,95 @@ pub(crate) fn judge_lsof(output: &str, uid: u32) -> Verdict {
     if ours { Verdict::Ours } else { Verdict::Absent }
 }
 
-#[cfg(not(target_os = "linux"))]
-async fn verdict(port: u16, uid: u32) -> Result<Verdict, Error> {
+#[cfg(all(unix, not(target_os = "linux")))]
+async fn verdict(port: u16, owner: LocalOwner) -> Result<Verdict, Error> {
     let output = tokio::process::Command::new("lsof")
         .args(["-nP", "-F", "pun"])
         .arg(format!("-iTCP:{port}"))
         .args(["-sTCP:LISTEN"])
         .output()
         .await?;
-    Ok(judge_lsof(&String::from_utf8_lossy(&output.stdout), uid))
+    Ok(judge_lsof(
+        &String::from_utf8_lossy(&output.stdout),
+        owner.uid,
+    ))
 }
 
-pub(crate) async fn require_ours(port: u16, uid: u32) -> Result<(), Error> {
-    match verdict(port, uid).await? {
+#[cfg(windows)]
+async fn verdict(port: u16, owner: LocalOwner) -> Result<Verdict, Error> {
+    tokio::task::spawn_blocking(move || windows_verdict(port, owner)).await?
+}
+
+#[cfg(windows)]
+fn windows_verdict(port: u16, owner: LocalOwner) -> Result<Verdict, Error> {
+    use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState};
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    let sockets = netstat2::get_sockets_info(
+        AddressFamilyFlags::IPV4 | AddressFamilyFlags::IPV6,
+        ProtocolFlags::TCP,
+    )
+    .map_err(|error| Error::Io(std::io::Error::other(error.to_string())))?;
+
+    let mut listening_pids = Vec::new();
+    let mut found = false;
+    for socket in sockets {
+        if let ProtocolSocketInfo::Tcp(tcp) = socket.protocol_socket_info
+            && tcp.state == TcpState::Listen
+            && tcp.local_port == port
+        {
+            found = true;
+            if socket.associated_pids.is_empty() {
+                return Ok(Verdict::Foreign);
+            }
+            listening_pids.extend(socket.associated_pids);
+        }
+    }
+    if !found {
+        return Ok(Verdict::Absent);
+    }
+
+    let current_pid = Pid::from_u32(std::process::id());
+    let mut refresh = vec![current_pid];
+    for pid in &listening_pids {
+        let target = Pid::from_u32(*pid);
+        if !refresh.contains(&target) {
+            refresh.push(target);
+        }
+    }
+    let mut system =
+        System::new().map_err(|error| Error::Io(std::io::Error::other(error.to_string())))?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&refresh),
+        false,
+        ProcessRefreshKind::nothing().with_user(UpdateKind::Always),
+    );
+    let Some(me) = system
+        .process(current_pid)
+        .and_then(sysinfo::Process::user_id)
+    else {
+        return Ok(Verdict::Absent);
+    };
+    for pid in listening_pids {
+        let target = Pid::from_u32(pid);
+        let Some(proc_user) = system.process(target).and_then(sysinfo::Process::user_id) else {
+            return Ok(Verdict::Foreign);
+        };
+        if owner.foreign || proc_user != me {
+            return Ok(Verdict::Foreign);
+        }
+    }
+    Ok(Verdict::Ours)
+}
+
+#[cfg(not(any(unix, windows)))]
+#[expect(clippy::unused_async)]
+async fn verdict(_port: u16, _owner: LocalOwner) -> Result<Verdict, Error> {
+    Ok(Verdict::Absent)
+}
+
+pub(crate) async fn require_ours(port: u16, owner: LocalOwner) -> Result<(), Error> {
+    match verdict(port, owner).await? {
         Verdict::Ours => Ok(()),
         Verdict::Foreign => Err(Error::ListenerNotOurs { port }),
         Verdict::Absent => Err(Error::GatewayNotRunning { port }),

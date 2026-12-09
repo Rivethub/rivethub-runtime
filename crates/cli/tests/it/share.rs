@@ -2,6 +2,7 @@
 
 use jiff::Timestamp;
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -363,7 +364,7 @@ impl Node {
             ),
         )
         .expect("cloud login");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        config::fs::set_private_file(&path).expect("chmod");
     }
 
     async fn run(&self, args: &[&str]) -> cli::Report {
@@ -676,6 +677,7 @@ async fn receive_keeps_ciphertext_on_failure() {
     let kept = receiver.inbox().join(inbox_name(&served.url, "age"));
     let ciphertext = std::fs::read(&kept).expect("the ciphertext stays in the inbox");
     assert!(ciphertext.starts_with(b"age-encryption.org/v1\n"));
+    #[cfg(unix)]
     assert_eq!(
         std::fs::metadata(&kept).expect("meta").permissions().mode() & 0o777,
         0o600
@@ -1189,7 +1191,7 @@ async fn logout_keeps_the_login_when_the_revoke_fails_and_touches_only_its_serve
         ),
     )
     .expect("logins");
-    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    config::fs::set_private_file(&store).expect("chmod");
 
     team.drops.0.lock().revoke_status = Some(StatusCode::SERVICE_UNAVAILABLE);
     let failed = node.run(&["share", "logout", &host_of(&team.url)]).await;
@@ -1420,7 +1422,7 @@ async fn a_refused_logout_forgets_a_keyring_login_without_reading_its_secret() {
         r#"{"logins":{"rivethub.cloud":{"expires_at":"2099-01-01T00:00:00Z","scope":"drops:write"}}}"#,
     )
     .expect("a login whose tokens live in the keyring");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    config::fs::set_private_file(&path).expect("chmod");
 
     let forgotten = node.run(&["share", "logout"]).await;
 
@@ -1859,7 +1861,10 @@ async fn a_team_token_signs_in_from_a_file_and_logout_leaves_other_machines_sign
 fn plant_drop(root: &Path, id: &str, ciphertext: &[u8], mode: u32) {
     use sha2::Digest as _;
     std::fs::create_dir_all(root).expect("root");
+    #[cfg(unix)]
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(mode)).expect("mode");
+    #[cfg(not(unix))]
+    let _: u32 = mode;
     let now = Timestamp::now();
     let expires = now
         .checked_add(jiff::SignedDuration::from_hours(24))
@@ -2094,6 +2099,7 @@ async fn a_local_gateway_redirect_off_the_node_is_not_followed() {
     elsewhere.stop.cancel();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_drop_claimed_for_an_unwritable_inbox_stays_in_the_root() {
     let served = drop_box().await;

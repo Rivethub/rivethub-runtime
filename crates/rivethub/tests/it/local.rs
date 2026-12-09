@@ -38,16 +38,25 @@ const WIKI_PATCH: &str = concat!(
 );
 const REPLY: &str = "the ledger is finished";
 
+#[cfg(unix)]
+const SHUTDOWN_LOG: &str = "SIGTERM received — shutting down";
+#[cfg(not(unix))]
+const SHUTDOWN_LOG: &str = "STOP_REQUEST received — shutting down";
+
 async fn start(home: &Path, args: &[&str], needles: &'static [&str]) -> TestResult<Started> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rh"));
     command
         .args(args)
         .env_clear()
         .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
         .env("TOKIO_WORKER_THREADS", "2")
         .current_dir(home);
-    crate::process::start(command, needles).await
+    #[cfg(unix)]
+    command.env("PATH", "/usr/bin:/bin");
+    crate::process::preserve_system_env(&mut command);
+    let mut started = crate::process::start(command, needles).await?;
+    started.state_dir = Some(home.join(".rivethub"));
+    Ok(started)
 }
 
 fn provider(home: &Path, extra: &str) -> String {
@@ -66,13 +75,14 @@ async fn local_refuses_workers_when_no_model_is_configured() -> TestResult {
             database.display()
         ),
     )?;
-    let started = Command::new(env!("CARGO_BIN_EXE_rh"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rh"));
+    command
         .args(["local", "--no-lan"])
         .env_clear()
         .env("HOME", home.path())
-        .env("TOKIO_WORKER_THREADS", "2")
-        .output()
-        .await?;
+        .env("TOKIO_WORKER_THREADS", "2");
+    crate::process::preserve_system_env(&mut command);
+    let started = command.output().await?;
     let stderr = String::from_utf8(started.stderr)?;
     assert_eq!(
         started.status.code(),
@@ -157,7 +167,7 @@ async fn local_serves_health_and_sqlite_memory_then_stops_on_sigterm() -> TestRe
     assert!(!text.contains("providers"), "{text}");
     assert!(!text.contains("runtime"), "{text}");
     let logs = stop(started).await?;
-    assert!(logs.contains("SIGTERM received — shutting down"), "{logs}");
+    assert!(logs.contains(SHUTDOWN_LOG), "{logs}");
     assert!(logs.contains("gateway stopped"), "{logs}");
     assert!(!home.path().join(".rivethub/rivethub.pid").exists());
     Ok(())
@@ -216,15 +226,22 @@ async fn sqlite_worker_roles_and_mcp_share_the_process() -> TestResult {
     let home = tempfile::tempdir()?;
     let port = testkit::ports::claim()?;
     let database = home.path().join(".rivethub").join("memory.sqlite");
+    #[cfg(unix)]
     let socket = home.path().join("mcp.sock");
+    #[cfg(unix)]
+    let mcp_section = format!("    socket: {}\n", socket.display());
+    #[cfg(not(unix))]
+    let mcp_port = testkit::ports::claim()?;
+    #[cfg(not(unix))]
+    let mcp_section =
+        format!("    host: 127.0.0.1\n    port: {mcp_port}\n    auth_token: local-test-token\n");
     write_state(
         home.path(),
         &provider(
             home.path(),
             &format!(
-                "memory:\n  backend: sqlite\n  sqlite:\n    path: {}\n    workers: true\n    tagging: true\ngateway:\n  host: 127.0.0.1\n  port: {port}\ntransports:\n  mcp:\n    socket: {}\n",
+                "memory:\n  backend: sqlite\n  sqlite:\n    path: '{}'\n    workers: true\n    tagging: true\ngateway:\n  host: 127.0.0.1\n  port: {port}\ntransports:\n  mcp:\n{mcp_section}",
                 database.display(),
-                socket.display()
             ),
         ),
     )?;
@@ -241,7 +258,8 @@ async fn sqlite_worker_roles_and_mcp_share_the_process() -> TestResult {
     )
     .await?;
     let logs = stop(started).await?;
-    assert!(logs.contains("SIGTERM received — shutting down"), "{logs}");
+    assert!(logs.contains(SHUTDOWN_LOG), "{logs}");
+    #[cfg(unix)]
     assert!(!socket.exists(), "{logs}");
     assert!(!home.path().join(".rivethub/rivethub.pid").exists());
     Ok(())
@@ -320,6 +338,7 @@ fn sqlite_job(path: &Path) -> TestResult<SqliteJob> {
     Ok(row)
 }
 
+#[cfg(unix)]
 async fn wait_running(database: &Path) -> Result<(), String> {
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
@@ -337,6 +356,7 @@ async fn wait_running(database: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn local_blocked_on_a_provider_releases_the_job_on_sigint() -> TestResult {
     let home = tempfile::tempdir()?;
@@ -362,7 +382,9 @@ async fn local_blocked_on_a_provider_releases_the_job_on_sigint() -> TestResult 
     )
     .await?;
     let claimed = wait_running(&database).await;
-    let Started { mut child, logs } = started;
+    let Started {
+        mut child, logs, ..
+    } = started;
     if let Err(error) = claimed {
         if let Some(pid) = child.id() {
             crate::process::signal(pid, nix::sys::signal::Signal::SIGINT)?;

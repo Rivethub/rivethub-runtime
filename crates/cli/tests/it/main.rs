@@ -14,6 +14,7 @@ mod gateway_locate;
 mod harness_connect;
 mod local;
 mod local_config;
+#[cfg(unix)]
 mod logs;
 mod maintenance_fifth;
 mod maintenance_fourth;
@@ -29,10 +30,12 @@ mod memory_titles;
 mod memory_top_down_opening;
 mod migrate_binary;
 mod open;
+#[cfg(unix)]
 mod process;
 mod recall_origin;
 mod search_eval;
 mod search_eval_mcp;
+#[cfg(unix)]
 mod service;
 mod share;
 mod share_hub;

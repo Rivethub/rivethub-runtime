@@ -1,6 +1,5 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::symlink;
 use std::path::{Component, Path, PathBuf};
 
 use semver::Version;
@@ -149,8 +148,8 @@ impl Outcome {
 }
 
 pub(super) struct Store {
+    state: PathBuf,
     root: PathBuf,
-    current: PathBuf,
     _lock: File,
 }
 
@@ -168,23 +167,19 @@ impl Store {
         let lock = files::lock(&root.join(".update.lock"))?;
         remove_partial(&root.join(".staging"))?;
         Ok(Self {
+            state: state.to_path_buf(),
             root,
-            current,
             _lock: lock,
         })
     }
 
     fn active(&self) -> Result<Option<Version>, UpdateError> {
-        let target = match fs::read_link(&self.current) {
-            Ok(target) => target,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let Some(version) = gateway::read_managed_web_version(&self.state)? else {
+            return Ok(None);
         };
-        let version = target
-            .to_str()
-            .ok_or_else(|| UpdateError::Path(target.clone()))?;
-        let version = Version::parse(version).map_err(|_| UpdateError::Path(target.clone()))?;
-        Ok(has_index(&self.root.join(target))?.then_some(version))
+        let parsed =
+            Version::parse(&version).map_err(|_| UpdateError::Path(PathBuf::from(&version)))?;
+        Ok(has_index(&self.root.join(&version))?.then_some(parsed))
     }
 
     pub(super) async fn refresh(
@@ -262,18 +257,12 @@ impl Store {
 
         let version = manifest.version.to_string();
         let destination = self.root.join(&version);
-        let link = staging.path().join("current");
-        symlink(&version, &link)?;
         if verify_installed(&destination, manifest).is_err() {
             remove_partial(&destination)?;
             fs::rename(&bundle, &destination)?;
         }
-        let directory = File::open(&self.root)?;
-        directory.sync_all()?;
-        fs::rename(link, &self.current)?;
-        if let Err(error) = directory.sync_all() {
-            tracing::warn!(%error, "could not sync the activated web bundle link");
-        }
+        config::fs::sync_dir(&self.root)?;
+        gateway::write_managed_web_version(&self.state, &version)?;
         Ok(())
     }
 }
@@ -441,7 +430,7 @@ fn sync_dirs(root: &Path) -> io::Result<()> {
             sync_dirs(&entry.path())?;
         }
     }
-    File::open(root)?.sync_all()
+    config::fs::sync_dir(root)
 }
 
 #[cfg(test)]

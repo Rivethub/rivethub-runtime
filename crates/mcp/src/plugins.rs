@@ -1,16 +1,23 @@
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 use async_trait::async_trait;
+#[cfg(unix)]
+use kernel::plugins::{self, PluginToolResult};
 use kernel::plugins::{
-    self, PluginToolCall, PluginToolError, PluginToolHint, PluginToolList, PluginToolResult,
-    PluginTools,
+    PluginToolCall, PluginToolError, PluginToolHint, PluginToolList, PluginTools,
 };
 use rmcp::model::{CallToolResult, ContentBlock, Tool, ToolAnnotations};
+#[cfg(unix)]
 use wire::plugin::{PluginId, ToolName, host, manifest, process};
 
+#[cfg(unix)]
 const LONG_POLL: Duration = Duration::from_secs(90);
+#[cfg(unix)]
 const CALL_TIMEOUT: Duration = Duration::from_secs(130);
 
 pub(crate) fn definitions(list: &PluginToolList) -> Vec<Tool> {
@@ -75,12 +82,14 @@ pub(crate) async fn call(
     }
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone)]
 pub struct SocketTools {
     http: reqwest::Client,
     token: PathBuf,
 }
 
+#[cfg(unix)]
 impl SocketTools {
     pub fn new(socket: PathBuf, token: PathBuf) -> Result<Self, crate::Error> {
         let http = reqwest::Client::builder()
@@ -130,6 +139,7 @@ impl SocketTools {
     }
 }
 
+#[cfg(unix)]
 #[async_trait]
 impl PluginTools for SocketTools {
     async fn tools(&self) -> Result<PluginToolList, PluginToolError> {
@@ -182,6 +192,7 @@ impl PluginTools for SocketTools {
     }
 }
 
+#[cfg(unix)]
 fn plugin_tool_list(value: host::PluginToolList) -> plugins::PluginToolList {
     plugins::PluginToolList {
         version: value.version,
@@ -189,6 +200,7 @@ fn plugin_tool_list(value: host::PluginToolList) -> plugins::PluginToolList {
     }
 }
 
+#[cfg(unix)]
 fn plugin_tool_entry(value: host::PluginToolEntry) -> plugins::PluginToolEntry {
     plugins::PluginToolEntry {
         plugin: value.plugin,
@@ -196,6 +208,7 @@ fn plugin_tool_entry(value: host::PluginToolEntry) -> plugins::PluginToolEntry {
     }
 }
 
+#[cfg(unix)]
 fn plugin_tool(value: manifest::PluginTool) -> plugins::PluginTool {
     plugins::PluginTool {
         name: value.name,
@@ -206,6 +219,7 @@ fn plugin_tool(value: manifest::PluginTool) -> plugins::PluginTool {
     }
 }
 
+#[cfg(unix)]
 const fn plugin_tool_hint(value: manifest::PluginToolHint) -> plugins::PluginToolHint {
     match value {
         manifest::PluginToolHint::ReadOnly => plugins::PluginToolHint::ReadOnly,
@@ -215,6 +229,7 @@ const fn plugin_tool_hint(value: manifest::PluginToolHint) -> plugins::PluginToo
     }
 }
 
+#[cfg(unix)]
 fn plugin_tool_result(value: process::PluginToolResult) -> plugins::PluginToolResult {
     plugins::PluginToolResult {
         text: value.text,
@@ -222,6 +237,7 @@ fn plugin_tool_result(value: process::PluginToolResult) -> plugins::PluginToolRe
     }
 }
 
+#[cfg(unix)]
 fn plugin_tool_call(value: plugins::PluginToolCall) -> process::PluginToolCall {
     process::PluginToolCall {
         arguments: value.arguments,

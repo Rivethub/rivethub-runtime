@@ -114,6 +114,7 @@ async fn concurrent_offerings_discover_once_in_the_discovery_dir() {
     .expect("discovery timeout");
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_harness_that_never_answers_does_not_hold_up_offerings() {
     let cwd = tempfile::tempdir().expect("cwd");

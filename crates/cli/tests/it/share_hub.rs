@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use jiff::Timestamp;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -131,7 +130,7 @@ impl Member {
             ),
         )
         .expect("team login");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        config::fs::set_private_file(&path).expect("chmod");
         self
     }
 

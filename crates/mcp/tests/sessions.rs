@@ -146,7 +146,10 @@ async fn import_preview_keeps_bundle_text_on_its_own_line() {
     let listed = support::call(
         &ana.server,
         "session_import",
-        &format!(r#"{{"path":"{}","dry_run":true}}"#, path_text(&bundle)),
+        &format!(
+            r#"{{"path":{},"dry_run":true}}"#,
+            serde_json::to_string(&path_text(&bundle)).expect("bundle json")
+        ),
     )
     .await;
 
@@ -226,8 +229,8 @@ async fn sanitize_then_import_round_trips() {
     std::fs::copy(&clean, &received).expect("hand over");
     let arguments = |dry_run: bool| {
         format!(
-            r#"{{"path":"{}","dry_run":{dry_run}}}"#,
-            path_text(&received)
+            r#"{{"path":{},"dry_run":{dry_run}}}"#,
+            serde_json::to_string(&path_text(&received)).expect("received json")
         )
     };
 
@@ -425,7 +428,10 @@ async fn no_tool_accepts_a_remote_target() {
         ("session_import", r#"{"path":"../x.json"}"#.to_owned()),
         (
             "session_import",
-            format!(r#"{{"path":"{}"}}"#, path_text(&outside)),
+            format!(
+                r#"{{"path":{}}}"#,
+                serde_json::to_string(&path_text(&outside)).expect("outside json")
+            ),
         ),
         (
             "session_import",
@@ -437,7 +443,10 @@ async fn no_tool_accepts_a_remote_target() {
         r#""out":"x.json","url":"https://hub.example.com""#.to_owned(),
         r#""out":"https://hub.example.com/x.json""#.to_owned(),
         r#""out":"../x.json""#.to_owned(),
-        format!(r#""out":"{}""#, path_text(&outside)),
+        format!(
+            r#""out":{}"#,
+            serde_json::to_string(&path_text(&outside)).expect("outside json")
+        ),
         r#""out":"y.json","remote":"ssh:hub""#.to_owned(),
     ]
     .map(|rest| ("session_sanitize", format!("{{{approved},{rest}}}")));
@@ -472,24 +481,32 @@ async fn reads_refuse_hidden_directories_and_symlink_escapes() {
     let hidden = dana.home.join(".ssh");
     std::fs::create_dir_all(&hidden).expect("hidden dir");
     std::fs::copy(&bundle, hidden.join("work.json")).expect("hidden copy");
-    let escaped = dana.outside.join("work.json");
-    std::fs::copy(&bundle, &escaped).expect("outside copy");
-    std::os::unix::fs::symlink(&escaped, dana.home.join("link.json")).expect("symlink");
-    std::fs::hard_link(hidden.join("work.json"), dana.home.join("hard.json")).expect("hard link");
-
-    let cases = [
-        (hidden.join("work.json"), "is inside a hidden directory"),
-        (
-            dana.home.join("link.json"),
-            "is outside your home directory",
-        ),
-        (dana.home.join("hard.json"), "has more than one hard link"),
-    ];
+    #[cfg(unix)]
+    let cases = {
+        let escaped = dana.outside.join("work.json");
+        std::fs::copy(&bundle, &escaped).expect("outside copy");
+        std::os::unix::fs::symlink(&escaped, dana.home.join("link.json")).expect("symlink");
+        std::fs::hard_link(hidden.join("work.json"), dana.home.join("hard.json"))
+            .expect("hard link");
+        vec![
+            (hidden.join("work.json"), "is inside a hidden directory"),
+            (
+                dana.home.join("link.json"),
+                "is outside your home directory",
+            ),
+            (dana.home.join("hard.json"), "has more than one hard link"),
+        ]
+    };
+    #[cfg(not(unix))]
+    let cases = vec![(hidden.join("work.json"), "is inside a hidden directory")];
     for (path, refusal) in cases {
         let result = support::call(
             &dana.server,
             "session_import",
-            &format!(r#"{{"path":"{}"}}"#, path_text(&path)),
+            &format!(
+                r#"{{"path":{}}}"#,
+                serde_json::to_string(&path_text(&path)).expect("path json")
+            ),
         )
         .await;
         assert_eq!(result.is_error, Some(true));

@@ -17,16 +17,21 @@ use rmcp::{
     },
 };
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
-use tokio::net::{TcpListener, UnixListener};
+use tokio::net::TcpListener;
+#[cfg(unix)]
+use tokio::net::UnixListener;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 pub struct Bearer([u8; 32]);
 
+#[cfg(unix)]
 #[derive(Debug)]
 pub struct UnixSocket {
     listener: UnixListener,
@@ -129,6 +134,7 @@ pub async fn serve_tcp_with_config(
     Ok(())
 }
 
+#[cfg(unix)]
 pub async fn bind_unix(path: &Path) -> Result<UnixSocket, Error> {
     remove_stale_socket(path).await?;
     let path = path.to_owned();
@@ -156,6 +162,7 @@ pub async fn bind_unix(path: &Path) -> Result<UnixSocket, Error> {
     })
 }
 
+#[cfg(unix)]
 async fn remove_stale_socket(path: &Path) -> Result<(), Error> {
     let at_path = |source| Error::SocketIo {
         path: path.to_owned(),
@@ -201,6 +208,7 @@ async fn remove_stale_socket(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub async fn serve_unix(
     socket: UnixSocket,
     server: Server,
@@ -224,7 +232,10 @@ pub async fn serve_unix(
 }
 
 pub async fn serve_stdio(server: Server, shutdown: CancellationToken) -> Result<(), Error> {
+    #[cfg(unix)]
     let reader = crate::nonblock::reader()?;
+    #[cfg(not(unix))]
+    let reader = tokio::io::stdin();
     Box::pin(serve_io(server, (reader, tokio::io::stdout()), shutdown)).await
 }
 

@@ -1,4 +1,6 @@
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt as _;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Component;
 use std::path::Path;
@@ -84,9 +86,12 @@ impl TryFrom<String> for ReadPath {
         }
         let path = PathBuf::from(&text);
         if path.is_absolute()
-            && path
-                .components()
-                .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+            && path.components().all(|part| {
+                matches!(
+                    part,
+                    Component::Prefix(_) | Component::RootDir | Component::Normal(_)
+                )
+            })
         {
             return Ok(Self::Home(path));
         }
@@ -134,14 +139,14 @@ impl ShareFiles {
     pub(crate) async fn target(&self, name: &BundleName) -> Result<PathBuf, PathRefusal> {
         let share = self.share.clone();
         tokio::task::spawn_blocking(move || {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&share)
-                .map_err(|source| PathRefusal::Share {
-                    path: share.clone(),
-                    source,
-                })
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            builder.mode(0o700);
+            builder.create(&share).map_err(|source| PathRefusal::Share {
+                path: share.clone(),
+                source,
+            })
         })
         .await
         .map_err(|source| PathRefusal::Share {
@@ -160,16 +165,16 @@ impl ShareFiles {
             ReadPath::Shared(name) => self.share.join(name),
             ReadPath::Home(path) => path.clone(),
         };
-        let path = tokio::fs::canonicalize(&named)
+        let path = canonical_async(named.clone())
             .await
             .map_err(|_| PathRefusal::Missing(named.clone()))?;
-        let home = tokio::fs::canonicalize(&self.home)
+        let home = canonical_async(self.home.clone())
             .await
             .map_err(|_| PathRefusal::OutsideHome(path.clone()))?;
         let inside = path
             .strip_prefix(&home)
             .map_err(|_| PathRefusal::OutsideHome(path.clone()))?;
-        let shared = tokio::fs::canonicalize(&self.share)
+        let shared = canonical_async(self.share.clone())
             .await
             .is_ok_and(|share| path.starts_with(share));
         if !shared && inside.components().any(hidden) {
@@ -181,6 +186,7 @@ impl ShareFiles {
         if !metadata.is_file() {
             return Err(PathRefusal::NotAFile(path));
         }
+        #[cfg(unix)]
         if metadata.nlink() > 1 {
             return Err(PathRefusal::HardLinked(path));
         }
@@ -195,6 +201,12 @@ impl ShareFiles {
         }
         Ok(path)
     }
+}
+
+async fn canonical_async(path: PathBuf) -> std::io::Result<PathBuf> {
+    tokio::task::spawn_blocking(move || config::fs::canonical_path(&path))
+        .await
+        .map_err(std::io::Error::other)?
 }
 
 fn hidden(part: Component<'_>) -> bool {

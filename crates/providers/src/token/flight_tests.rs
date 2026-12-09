@@ -69,6 +69,7 @@ fn invalidate_drops_the_cache_and_bumps_the_generation() {
     assert_eq!(inner.generation, 1);
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn the_cached_token_expires_at_the_ttl() {
     let directory = scratch_dir();
@@ -110,6 +111,7 @@ fn jwt(exp: u64) -> String {
     )
 }
 
+#[cfg(unix)]
 fn epoch_secs(at: SystemTime) -> u64 {
     at.duration_since(SystemTime::UNIX_EPOCH)
         .expect("the clock is after the epoch")
@@ -138,6 +140,7 @@ fn a_jwt_lives_until_thirty_seconds_before_its_exp() {
     }
 }
 
+#[cfg(unix)]
 fn counting_source(directory: &tempfile::TempDir, token: &str) -> TokenSource {
     let log = directory.path().join("mints");
     let script = format!(
@@ -152,6 +155,7 @@ fn counting_source(directory: &tempfile::TempDir, token: &str) -> TokenSource {
     .expect("source")
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_jwt_bearer_is_cached_until_its_exp_not_the_ttl() {
     let directory = scratch_dir();
@@ -170,6 +174,7 @@ async fn a_jwt_bearer_is_cached_until_its_exp_not_the_ttl() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_jwt_inside_the_expiry_margin_is_not_cached() {
     let directory = scratch_dir();
@@ -185,6 +190,7 @@ async fn a_jwt_inside_the_expiry_margin_is_not_cached() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_jwt_exp_beyond_the_clock_range_is_not_cached() {
     let directory = scratch_dir();
@@ -194,6 +200,7 @@ async fn a_jwt_exp_beyond_the_clock_range_is_not_cached() {
     assert_eq!(source.bearer().await.expect("second"), format!("{token}2"));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn overlapping_callers_share_one_mint() {
     let directory = scratch_dir();
@@ -243,6 +250,7 @@ async fn overlapping_callers_share_one_mint() {
     assert_eq!(line_count(&log), 1);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_mint_started_before_invalidate_is_not_the_retry() {
     let directory = scratch_dir();
@@ -293,6 +301,7 @@ async fn a_mint_started_before_invalidate_is_not_the_retry() {
     assert_eq!(line_count(&log), 2);
 }
 
+#[cfg(unix)]
 async fn mint_while_time_is_paused(source: &TokenSource) -> Result<String, TokenError> {
     let (send, recv) = std::sync::mpsc::channel();
     let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -312,10 +321,12 @@ async fn mint_while_time_is_paused(source: &TokenSource) -> Result<String, Token
     result
 }
 
+#[cfg(unix)]
 fn scratch_dir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap_or_else(|error| panic!("a scratch directory: {error}"))
 }
 
+#[cfg(unix)]
 async fn wait_until(mut ready: impl FnMut() -> bool) {
     let waited = tokio::time::timeout(Duration::from_secs(5), async {
         while !ready() {
@@ -326,6 +337,7 @@ async fn wait_until(mut ready: impl FnMut() -> bool) {
     assert!(waited.is_ok(), "the waiter did not join the mint");
 }
 
+#[cfg(unix)]
 async fn wait_for_line(path: &std::path::Path) {
     let waited = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -342,6 +354,7 @@ async fn wait_for_line(path: &std::path::Path) {
     assert!(waited.is_ok(), "the command did not start");
 }
 
+#[cfg(unix)]
 fn line_count(path: &std::path::Path) -> usize {
     match std::fs::read_to_string(path) {
         Ok(text) => text.lines().count(),

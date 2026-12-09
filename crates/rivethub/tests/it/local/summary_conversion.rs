@@ -11,16 +11,18 @@ use super::summary_index::{assert_vector_hit, config, index_key, indexed_session
 use super::{REPLY, TestResult, model_stub, start, stop, write_state};
 
 async fn control<T: serde::de::DeserializeOwned>(home: &Path, args: &[&str]) -> TestResult<T> {
-    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_rh"))
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_rh"));
+    command
         .args(["memory", "resummarize"])
         .args(args)
         .arg("--json")
         .env_clear()
         .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
-        .env("TOKIO_WORKER_THREADS", "2")
-        .output()
-        .await?;
+        .env("TOKIO_WORKER_THREADS", "2");
+    #[cfg(unix)]
+    command.env("PATH", "/usr/bin:/bin");
+    crate::process::preserve_system_env(&mut command);
+    let output = command.output().await?;
     assert!(
         output.status.success(),
         "{}",
@@ -30,15 +32,18 @@ async fn control<T: serde::de::DeserializeOwned>(home: &Path, args: &[&str]) -> 
 }
 
 async fn first_watch_snapshot(home: &Path) -> TestResult<ConversionProgress> {
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_rh"))
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_rh"));
+    command
         .args(["memory", "resummarize", "status", "--watch", "--json"])
         .env_clear()
         .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
         .env("TOKIO_WORKER_THREADS", "2")
         .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.env("PATH", "/usr/bin:/bin");
+    crate::process::preserve_system_env(&mut command);
+    let mut child = command.spawn()?;
     let mut output = BufReader::new(child.stdout.take().ok_or("watch output pipe")?).lines();
     let first = tokio::time::timeout(Duration::from_secs(5), output.next_line())
         .await??

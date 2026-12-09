@@ -6,6 +6,7 @@ use cli::Exit;
 use sqlx::ConnectOptions as _;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(unix)]
 #[tokio::test]
 async fn reembed_dry_run_through_a_symlink_sees_the_wal() {
     let home = support::home();

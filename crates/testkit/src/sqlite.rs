@@ -37,6 +37,8 @@ pub fn copy_fixture(path: &Path) -> Result<FixtureCopy, Error> {
         use std::os::unix::fs::PermissionsExt as _;
         permissions.set_mode(0o644);
     }
+    #[cfg(not(unix))]
+    permissions.set_readonly(false);
     std::fs::set_permissions(&target, permissions).map_err(|source| Error::io(&target, source))?;
     Ok(FixtureCopy {
         _dir: dir,

@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use gateway::tenancy::{Tenancy, UserId};
@@ -79,7 +78,7 @@ impl Fixture {
                 allowed_origins: vec![],
                 static_dir: None,
                 root_redirect: None,
-                state_dir: PathBuf::from("/tmp/rr-gateway-unused-agents/state"),
+                state_dir: crate::common::settings().state_dir,
                 private_ca: None,
                 request_deadline: gateway::REQUEST_DEADLINE,
                 policy: None,

@@ -66,7 +66,12 @@ jobs:
             target: aarch64-unknown-linux-gnu
           - runner: macos-latest
             target: universal-apple-darwin
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     env:
       RELEASE_VERSION: ${{ needs.version.outputs.version }}
       TARGET: ${{ matrix.target }}
@@ -90,7 +95,7 @@ jobs:
           test -z "$(git diff -U0 Cargo.lock | grep '^[-+][^-+]' | grep -v '^[-+]version = ')"
       - name: Check workspace version
         run: |
-          crate_version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "cli") | .version')
+          crate_version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "cli") | .version' | tr -d '\r')
           test "$crate_version" = "$RELEASE_VERSION"
       - name: Build ${{ matrix.target }}
         run: |
@@ -120,26 +125,40 @@ jobs:
           done
       - name: Archive
         run: |
+          exe=""
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            exe=".exe"
+          fi
           mkdir release staging
-          cp "target/$TARGET/release/rh" "target/$TARGET/release/rivethub-migrate" LICENSE staging/
-          COPYFILE_DISABLE=1 tar --format=ustar -C staging -czf "release/rh-$RELEASE_VERSION-$TARGET.tar.gz" LICENSE rh rivethub-migrate
+          cp "target/$TARGET/release/rh${exe}" "target/$TARGET/release/rivethub-migrate${exe}" LICENSE staging/
+          COPYFILE_DISABLE=1 tar --format=ustar -C staging -czf "release/rh-$RELEASE_VERSION-$TARGET.tar.gz" LICENSE "rh${exe}" "rivethub-migrate${exe}"
       - name: Smoke test the archive
         run: |
+          exe=""
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            exe=".exe"
+          fi
           archive="release/rh-$RELEASE_VERSION-$TARGET.tar.gz"
-          test "$(tar -tzf "$archive" | sort | paste -sd ' ' -)" = "LICENSE rh rivethub-migrate"
+          test "$(tar -tzf "$archive" | tr -d '\r' | sort | paste -sd ' ' -)" = "LICENSE rh${exe} rivethub-migrate${exe}"
           smoke="$RUNNER_TEMP/smoke"
           mkdir -p "$smoke/home/.rivethub"
           tar -xzf "$archive" -C "$smoke"
           expected="RivetHub v$RELEASE_VERSION ($(git rev-parse --short HEAD))"
-          actual=$("$smoke/rh" version)
+          actual=$("$smoke/rh${exe}" version | tr -d '\r')
           if [[ "$actual" != "$expected" ]]; then
             echo "::error::rh version printed '$actual', expected '$expected'"
             exit 1
           fi
           export HOME="$smoke/home"
-          cat > "$HOME/.rivethub/config.yaml" <<EOF
+          config_home="$HOME"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            config_home=$(cygpath -m "$HOME")
+            unset HOME
+            export USERPROFILE="$config_home"
+          fi
+          cat > "$config_home/.rivethub/config.yaml" <<EOF
           runtime:
-            workspace: $HOME
+            workspace: $config_home
             default_agent: main
           agents:
             main:
@@ -152,11 +171,17 @@ jobs:
           memory:
             backend: sqlite
             sqlite:
-              path: $HOME/memory.sqlite
+              path: $config_home/memory.sqlite
           EOF
-          "$smoke/rh" db migrate
-          "$smoke/rh" doctor | tee "$smoke/doctor.txt"
+          "$smoke/rh${exe}" db migrate
+          "$smoke/rh${exe}" doctor | tr -d '\r' | tee "$smoke/doctor.txt"
           grep -q '^pass: memory' "$smoke/doctor.txt"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            "$smoke/rh.exe" local --ensure --no-lan --wait 30
+            "$smoke/rh.exe" status | tr -d '\r' | tee "$smoke/status.txt"
+            grep -q 'RivetHub is running' "$smoke/status.txt"
+            "$smoke/rh.exe" stop
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.target }}

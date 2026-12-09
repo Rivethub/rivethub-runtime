@@ -175,6 +175,7 @@ fn malformed_owner_state_fails_closed() -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn owner_file_symlinks_cannot_escape_the_state_directory() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -195,6 +196,7 @@ fn owner_file_symlinks_cannot_escape_the_state_directory() -> Result<(), Box<dyn
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn legacy_state_symlinks_are_refused() -> Result<(), Box<dyn std::error::Error>> {
     let home = temp_home("state-link")?;
@@ -227,12 +229,14 @@ fn claim_round_trip(home: &Path) -> Result<(), Box<dyn std::error::Error>> {
         fs::read_to_string(&pid_path)?,
         format!("{}\n", std::process::id())
     );
+    assert!(config::is_node_lock_held(&directory)?);
     assert!(matches!(
         config::claim_node(&directory, std::process::id()),
         Err(config::StateError::AlreadyRunning { pid }) if pid == std::process::id()
     ));
     first.release()?;
     assert!(!pid_path.exists());
+    assert!(!config::is_node_lock_held(&directory)?);
     Ok(())
 }
 
@@ -252,6 +256,7 @@ fn a_live_pid_file_refuses_the_claim() -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn a_stale_pid_is_replaced_and_a_symlink_is_refused() -> Result<(), Box<dyn std::error::Error>> {
     let home = temp_home("claim-stale")?;
@@ -260,6 +265,7 @@ fn a_stale_pid_is_replaced_and_a_symlink_is_refused() -> Result<(), Box<dyn std:
     outcome
 }
 
+#[cfg(unix)]
 fn stale_and_linked(home: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let directory = home.join("state");
     fs::create_dir_all(&directory)?;
@@ -292,6 +298,7 @@ fn stale_and_linked(home: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn a_stale_lock_directory_does_not_block_the_move() -> Result<(), Box<dyn std::error::Error>> {
     let home = temp_home("stale-lock-dir")?;
@@ -300,6 +307,7 @@ fn a_stale_lock_directory_does_not_block_the_move() -> Result<(), Box<dyn std::e
     outcome
 }
 
+#[cfg(unix)]
 fn stale_lock_directory(home: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let legacy = home.join(".rivetos");
     let lock = legacy.join("pi-capture-state.json.lock");

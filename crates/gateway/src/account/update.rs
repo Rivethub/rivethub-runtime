@@ -79,6 +79,9 @@ pub enum CloudOs {
     #[serde(rename = "macos-aarch64")]
     #[strum(serialize = "macos-aarch64")]
     MacosArm,
+    #[serde(rename = "windows-x86_64")]
+    #[strum(serialize = "windows-x86_64")]
+    WindowsX86,
 }
 
 impl CloudOs {
@@ -89,6 +92,7 @@ impl CloudOs {
             ("linux", "aarch64") => Some(Self::LinuxArm),
             ("macos", "x86_64") => Some(Self::MacosX86),
             ("macos", "aarch64") => Some(Self::MacosArm),
+            ("windows", "x86_64") => Some(Self::WindowsX86),
             _ => None,
         }
     }

@@ -2,6 +2,7 @@ use jiff::Timestamp;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write as _};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -209,11 +210,25 @@ fn semaphore(root: &Path) -> Arc<Semaphore> {
     owner
 }
 
-fn acquire_once(path: &Path, token: &str, reclaim_age_millis: i64) -> std::io::Result<Attempt> {
+#[cfg(unix)]
+fn open_repository_lock(path: &Path) -> std::io::Result<File> {
     let root = path
         .parent()
         .ok_or_else(|| std::io::Error::other("wiki lock has no parent directory"))?;
-    let repository = File::open(root)?;
+    File::open(root)
+}
+
+#[cfg(not(unix))]
+fn open_repository_lock(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(path.with_file_name(".wiki-writer.flock"))
+}
+
+fn acquire_once(path: &Path, token: &str, reclaim_age_millis: i64) -> std::io::Result<Attempt> {
+    let repository = open_repository_lock(path)?;
     match repository.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Ok(Attempt::Busy),
@@ -237,14 +252,15 @@ fn publish_lock<T>(
     publish: impl FnOnce(&Path) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
     let staged = path.with_file_name(format!(".wiki-writer.lock.pending-{}", Uuid::new_v4()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&staged)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&staged)?;
     let result = (|| {
         writeln!(file, "{token} {}", Timestamp::now().epoch_millis())?;
         file.sync_all()?;
+        drop(file);
         publish(&staged)
     })();
     match std::fs::remove_file(&staged) {

@@ -19,10 +19,13 @@ use parking_lot::Mutex;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 use wire::gateway::share::{DraftReport, RefusalReason, ShareRefusal};
+#[cfg(unix)]
 use wire::plugin::manifest::Permission;
 
 use crate::common;
-use crate::plugin_support::{Failure, TestResult, harness_with_desk, write_manifest};
+use crate::plugin_support::{Failure, TestResult};
+#[cfg(unix)]
+use crate::plugin_support::{harness_with_desk, write_manifest};
 
 const DEVICE: &str = "desk";
 const LOOPBACK: &str = "127.0.0.1:41000";
@@ -425,6 +428,7 @@ async fn a_users_file_bearer_for_the_owner_is_not_the_local_owner() -> TestResul
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn share_routes_are_refused_to_plugins_with_memory_read() -> TestResult {
     let root = tempfile::tempdir()?;

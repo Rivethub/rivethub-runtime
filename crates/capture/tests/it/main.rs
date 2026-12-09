@@ -4,6 +4,7 @@ mod batch_validation;
 mod bundle;
 mod claude_capture_details;
 mod codex_transcript;
+#[cfg(unix)]
 mod codex_trust;
 mod cowork_reader;
 mod event_id;
@@ -16,6 +17,7 @@ mod hook_positions;
 mod hook_replay;
 mod listing_claude_grok;
 mod listing_stores;
+#[cfg(unix)]
 mod opencode_setup;
 mod opencode_v1_transcript;
 mod opencode_v2_capture;

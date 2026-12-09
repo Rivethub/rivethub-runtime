@@ -3,7 +3,7 @@ use std::fs::File;
 use std::fs::OpenOptions;
 use std::fs::TryLockError;
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::PathBuf;
 
 const FIRST: u16 = 20_000;
 const LAST: u16 = 31_999;
@@ -26,9 +26,20 @@ impl fmt::Display for ClaimedPort {
     }
 }
 
+fn claims_dir() -> std::io::Result<PathBuf> {
+    let probe = tempfile::tempdir()?;
+    let root = probe
+        .path()
+        .parent()
+        .ok_or_else(|| std::io::Error::other("temporary directory has no parent"))?
+        .join("rivethub-test-ports");
+    drop(probe);
+    Ok(root)
+}
+
 pub fn claim() -> std::io::Result<ClaimedPort> {
-    let claims = Path::new("/tmp/rivethub-test-ports");
-    std::fs::create_dir_all(claims)?;
+    let claims = claims_dir()?;
+    std::fs::create_dir_all(&claims)?;
     for number in FIRST..=LAST {
         let claim = OpenOptions::new()
             .create(true)

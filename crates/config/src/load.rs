@@ -48,7 +48,9 @@ pub enum ConfigError {
     Type { path: String, message: String },
     #[error("Config validation failed:\n{result}")]
     Validation { result: ValidationResult },
-    #[error("HOME must be an absolute directory path without '..' components for RivetHub state")]
+    #[error(
+        "HOME (or USERPROFILE on Windows) must be an absolute directory path without '..' components for RivetHub state"
+    )]
     Home,
     #[error("RIVETHUB_HOME must be an absolute directory path without '..' components")]
     StateHome,

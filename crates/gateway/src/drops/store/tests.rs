@@ -1,5 +1,6 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, SystemTime};
 
@@ -75,7 +76,7 @@ fn expired_drops_are_swept_and_a_live_one_is_kept() {
     let dir = tempfile::tempdir().expect("temp");
     let root = dir.path().join("drops");
     std::fs::create_dir(&root).expect("root");
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).expect("mode");
+    config::fs::set_private_dir(&root).expect("mode");
     for _ in 0..3 {
         plant(&root, SignedDuration::from_secs(-1));
     }
@@ -120,7 +121,7 @@ fn a_claim_cut_by_a_crash_is_released_at_start() {
     let dir = tempfile::tempdir().expect("temp");
     let root = dir.path().join("drops");
     std::fs::create_dir(&root).expect("root");
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).expect("mode");
+    config::fs::set_private_dir(&root).expect("mode");
     let id = plant(&root, wire::time::elapsed_days(1));
     std::fs::rename(
         root.join(format!("{}.age", id.as_str())),
@@ -135,6 +136,7 @@ fn a_claim_cut_by_a_crash_is_released_at_start() {
     assert!(matches!(store.claim(&id), super::Claim::Gone));
 }
 
+#[cfg(unix)]
 #[test]
 fn an_unsafe_root_is_refused_at_start() {
     let dir = tempfile::tempdir().expect("temp");
@@ -163,7 +165,7 @@ fn an_unsafe_root_is_refused_at_start() {
 fn private_root(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let root = dir.path().join("drops");
     std::fs::create_dir(&root).expect("root");
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).expect("mode");
+    config::fs::set_private_dir(&root).expect("mode");
     root
 }
 
@@ -191,6 +193,7 @@ fn a_revoke_during_a_download_that_fails_wins() {
     assert_eq!(store.index.lock().usage(&alice()), (0, 0));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_revoke_is_acknowledged_only_after_the_root_is_synced() {
     let dir = tempfile::tempdir().expect("temp");
@@ -240,6 +243,7 @@ fn a_record_without_its_body_is_deleted_at_start() {
     assert_eq!(store.index.lock().usage(&alice()), (0, 0));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_drop_whose_files_cannot_be_deleted_is_not_consumed() {
     let dir = tempfile::tempdir().expect("temp");
@@ -299,13 +303,16 @@ fn claiming_from_a_missing_or_open_root_is_refused() {
         crate::drops::claim_in(&dir.path().join("none"), &id),
         Err(OpenError::Io { .. })
     ));
-    let open = dir.path().join("open");
-    std::fs::create_dir(&open).expect("root");
-    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o750)).expect("mode");
-    assert!(matches!(
-        crate::drops::claim_in(&open, &id),
-        Err(OpenError::Unsafe { .. })
-    ));
+    #[cfg(unix)]
+    {
+        let open = dir.path().join("open");
+        std::fs::create_dir(&open).expect("root");
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o750)).expect("mode");
+        assert!(matches!(
+            crate::drops::claim_in(&open, &id),
+            Err(OpenError::Unsafe { .. })
+        ));
+    }
 }
 
 #[test]

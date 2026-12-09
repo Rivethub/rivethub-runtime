@@ -97,9 +97,11 @@ pub(super) async fn save(
 }
 
 pub(super) async fn private_folder(root: &Path) -> Result<(), std::io::Error> {
-    use std::os::unix::fs::PermissionsExt as _;
     tokio::fs::create_dir_all(root).await?;
-    tokio::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).await
+    let owned = root.to_path_buf();
+    tokio::task::spawn_blocking(move || config::fs::set_private_dir(&owned))
+        .await
+        .map_err(std::io::Error::other)?
 }
 
 pub(super) async fn write_private(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
@@ -112,8 +114,10 @@ pub(super) async fn write_private(path: &Path, bytes: &[u8]) -> Result<(), std::
 }
 
 pub(super) async fn set_private(path: &Path) -> Result<(), std::io::Error> {
-    use std::os::unix::fs::PermissionsExt as _;
-    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).await
+    let owned = path.to_path_buf();
+    tokio::task::spawn_blocking(move || config::fs::set_private_file(&owned))
+        .await
+        .map_err(std::io::Error::other)?
 }
 
 pub(super) async fn read_manifest(dir: &Path) -> Result<PluginManifest, HostError> {

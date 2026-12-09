@@ -1,9 +1,11 @@
 pub mod enums;
 mod environment;
+pub mod fs;
 mod load;
 pub mod memory_models;
 pub mod model;
 mod node_name;
+mod os;
 pub mod paths;
 pub mod provider;
 pub mod recall;
@@ -34,9 +36,12 @@ pub use model::{
     RedactionSettings, TelemetrySection,
 };
 pub use node_name::resolve as resolve_node_name;
+pub use os::{host_name, process_alive};
+#[cfg(windows)]
+pub use paths::read_node_identity;
 pub use paths::{
-    ConfigLocation, NodeClaim, Paths, StateError, adopt_legacy_state, claim_node, normalize,
-    shared_dir,
+    ConfigLocation, NodeClaim, Paths, StateError, adopt_legacy_state, claim_node,
+    is_node_lock_held, node_pid_alive, normalize, shared_dir,
 };
 pub use provider::{ProviderType, RemovedProviderType};
 pub use report::{Finding, Severity, ValidationResult};

@@ -1,9 +1,11 @@
+#[cfg(unix)]
 #[path = "cli_provider/degraded.rs"]
 mod degraded;
 #[path = "cli_provider/embed.rs"]
 mod embed;
 #[path = "cli_provider/harness.rs"]
 mod harness;
+#[cfg(unix)]
 #[path = "cli_provider/lazy.rs"]
 mod lazy;
 #[path = "cli_provider/roles.rs"]

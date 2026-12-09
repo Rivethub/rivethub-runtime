@@ -26,26 +26,29 @@ pub async fn start(gateway: &Arc<Gateway>) -> Result<(), HostError> {
         tracing::debug!("plug-in host already knows the node's owner");
     }
     registry::private_folder(&host.settings.root).await?;
-    let key = super::tools::issue(&host.tools_token()).await?;
-    if host.tools_key.set(key).is_err() {
-        return Err(HostError::Conflict(
-            "the plug-in host is already started".into(),
+    #[cfg(unix)]
+    {
+        let key = super::tools::issue(&host.tools_token()).await?;
+        if host.tools_key.set(key).is_err() {
+            return Err(HostError::Conflict(
+                "the plug-in host is already started".into(),
+            ));
+        }
+        let api = super::api::bind(&host.api_socket()).await?;
+        let tools = super::api::bind(&host.tools_socket()).await?;
+        let inner = gateway.router(false);
+        host.tasks.spawn(super::api::serve(
+            Arc::clone(host),
+            inner,
+            api,
+            host.shutdown.child_token(),
+        ));
+        host.tasks.spawn(super::tools::serve(
+            Arc::clone(host),
+            tools,
+            host.shutdown.child_token(),
         ));
     }
-    let api = super::api::bind(&host.api_socket()).await?;
-    let tools = super::api::bind(&host.tools_socket()).await?;
-    let inner = gateway.router(false);
-    host.tasks.spawn(super::api::serve(
-        Arc::clone(host),
-        inner,
-        api,
-        host.shutdown.child_token(),
-    ));
-    host.tasks.spawn(super::tools::serve(
-        Arc::clone(host),
-        tools,
-        host.shutdown.child_token(),
-    ));
     if let Some(summaries) = gateway.summaries.as_ref() {
         host.tasks
             .spawn(forward_summaries(Arc::clone(host), summaries.written()));
@@ -96,6 +99,7 @@ impl PluginHost {
         }
         self.tasks.close();
         self.tasks.wait().await;
+        #[cfg(unix)]
         for socket in [self.api_socket(), self.tools_socket()] {
             if let Err(error) = tokio::fs::remove_file(&socket).await
                 && error.kind() != std::io::ErrorKind::NotFound
@@ -161,6 +165,7 @@ impl PluginHost {
         self.record(&id)
     }
 
+    #[cfg(unix)]
     pub(crate) async fn enable(
         self: &Arc<Self>,
         plugin: &PluginId,
@@ -186,6 +191,18 @@ impl PluginHost {
             self.start_supervisor(plugin);
         }
         self.record(plugin)
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) async fn enable(
+        self: &Arc<Self>,
+        _plugin: &PluginId,
+        _approved: &[Permission],
+    ) -> Result<PluginRecord, HostError> {
+        let _operation = self.operations.lock().await;
+        Err(HostError::Unavailable(
+            "plug-ins are not supported on Windows".into(),
+        ))
     }
 
     pub(crate) async fn disable(&self, plugin: &PluginId) -> Result<PluginRecord, HostError> {

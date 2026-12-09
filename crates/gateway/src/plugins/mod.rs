@@ -29,17 +29,22 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use subtle::ConstantTimeEq as _;
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use wire::events::{ProtocolVersion, SessionBroadcast};
+#[cfg(unix)]
+use wire::plugin::host::PluginViewsNotice;
 use wire::plugin::host::{
     PluginChangedNotice, PluginExit, PluginJobRun, PluginJobStatus, PluginList, PluginLogLine,
-    PluginLogStream, PluginRecord, PluginState, PluginToolEntry, PluginViewsNotice,
+    PluginLogStream, PluginRecord, PluginState, PluginToolEntry,
 };
 use wire::plugin::manifest::{Permission, PluginJob};
-use wire::plugin::process::{PluginEvent, PluginNotification, PluginSelf};
+#[cfg(unix)]
+use wire::plugin::process::PluginSelf;
+use wire::plugin::process::{PluginEvent, PluginNotification};
 use wire::plugin::{PluginId, RouteName};
 
 use crate::sessions::SessionRegistry;
@@ -148,6 +153,7 @@ pub struct PluginHost {
     tools: watch::Sender<u64>,
     confinement: sandbox::Support,
     sessions: OnceLock<Arc<SessionRegistry>>,
+    #[cfg(unix)]
     tools_key: OnceLock<[u8; 32]>,
     shutdown: CancellationToken,
     tasks: TaskTracker,
@@ -183,6 +189,7 @@ impl PluginHost {
             tools: watch::channel(0).0,
             confinement: sandbox::support(),
             sessions: OnceLock::new(),
+            #[cfg(unix)]
             tools_key: OnceLock::new(),
             shutdown,
             tasks,
@@ -223,10 +230,12 @@ impl PluginHost {
         self.settings.root.join("api.sock")
     }
 
+    #[cfg(unix)]
     fn tools_socket(&self) -> PathBuf {
         self.settings.root.join("tools.sock")
     }
 
+    #[cfg(unix)]
     fn tools_token(&self) -> PathBuf {
         self.settings.root.join("tools.token")
     }
@@ -260,6 +269,7 @@ impl PluginHost {
         }
     }
 
+    #[cfg(unix)]
     pub(crate) fn views_changed(&self, plugin: &PluginId, views: Vec<RouteName>) {
         self.announce(&SessionBroadcast::PluginViews(PluginViewsNotice {
             v: ProtocolVersion::V1,
@@ -268,6 +278,7 @@ impl PluginHost {
         }));
     }
 
+    #[cfg(unix)]
     pub(crate) fn notify(&self, notification: PluginNotification) {
         if self.notifications.send(notification).is_err() {
             tracing::debug!("plug-in notification has no listening client");
@@ -278,6 +289,7 @@ impl PluginHost {
         self.notifications.subscribe()
     }
 
+    #[cfg(unix)]
     pub(crate) fn node(&self) -> &str {
         &self.settings.node
     }
@@ -291,6 +303,7 @@ impl PluginHost {
         Ok(token)
     }
 
+    #[cfg(unix)]
     pub(crate) fn authenticate(&self, token: &str) -> Option<(PluginId, Vec<Permission>)> {
         let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         self.entries.lock().iter().fold(None, |found, (id, entry)| {
@@ -564,6 +577,7 @@ impl PluginHost {
         }
     }
 
+    #[cfg(unix)]
     pub(crate) fn own(&self, plugin: &PluginId) -> Result<PluginSelf, HostError> {
         self.read(plugin, |entry| PluginSelf {
             id: plugin.clone(),
@@ -581,12 +595,14 @@ fn missing(plugin: &PluginId) -> HostError {
 }
 
 async fn reset_run_dir(run_dir: &std::path::Path) -> Result<(), std::io::Error> {
-    use std::os::unix::fs::PermissionsExt as _;
     match tokio::fs::remove_dir_all(run_dir).await {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
     tokio::fs::create_dir_all(run_dir).await?;
-    tokio::fs::set_permissions(run_dir, std::fs::Permissions::from_mode(0o700)).await
+    let owned = run_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || config::fs::set_private_dir(&owned))
+        .await
+        .map_err(std::io::Error::other)?
 }

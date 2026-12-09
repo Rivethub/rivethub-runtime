@@ -56,7 +56,11 @@ fn machine_with_plugin(plugin: bool) -> Result<Machine, Box<dyn std::error::Erro
 
 impl Machine {
     fn path(&self, relative: &str) -> PathBuf {
-        self.home.path().join(relative)
+        relative
+            .split('/')
+            .fold(self.home.path().to_path_buf(), |path, segment| {
+                path.join(segment)
+            })
     }
 
     fn write(&self, relative: &str, text: &str) -> TestResult {
@@ -215,10 +219,21 @@ fn connecting_claude_capture_adds_the_hooks_next_to_the_users_own() -> TestResul
     }
     assert_eq!(settings.theme.as_deref(), Some("dark"));
     assert_eq!(settings.hooks.get("Stop").map(Vec::len), Some(2));
-    assert_eq!(
-        settings.run("Stop", 1).map(|run| run.command.as_str()),
-        Some("/opt/rh/bin/rh capture hook")
-    );
+    if cfg!(windows) {
+        assert_eq!(
+            settings.run("Stop", 1).map(|run| run.command.as_str()),
+            Some(RH)
+        );
+        assert_eq!(
+            settings.run("Stop", 1).map(|run| run.args.as_slice()),
+            Some(["capture".to_owned(), "hook".to_owned()].as_slice())
+        );
+    } else {
+        assert_eq!(
+            settings.run("Stop", 1).map(|run| run.command.as_str()),
+            Some("/opt/rh/bin/rh capture hook")
+        );
+    }
     assert_eq!(
         settings
             .hooks
@@ -227,11 +242,21 @@ fn connecting_claude_capture_adds_the_hooks_next_to_the_users_own() -> TestResul
             .and_then(|group| group.matcher.as_deref()),
         Some("*")
     );
-    assert!(
-        outcome
-            .diff
-            .contains("+            \"command\": \"/opt/rh/bin/rh capture hook\"")
-    );
+    if cfg!(windows) {
+        assert!(
+            outcome
+                .diff
+                .contains("+            \"command\": \"/opt/rh/bin/rh\",")
+        );
+        assert!(outcome.diff.contains("+              \"capture\","));
+        assert!(outcome.diff.contains("+              \"hook\""));
+    } else {
+        assert!(
+            outcome
+                .diff
+                .contains("+            \"command\": \"/opt/rh/bin/rh capture hook\"")
+        );
+    }
     assert!(outcome.diff.starts_with("--- a/"));
     assert_eq!(machine.backups().len(), 1);
     assert_eq!(
@@ -271,7 +296,12 @@ fn a_dry_run_prints_the_diff_and_writes_nothing() -> TestResult {
     let machine = machine()?;
     machine.write(".claude/settings.json", SETTINGS)?;
     let outcome = machine.connect("claude-code", None, true)?;
-    assert!(outcome.diff.contains("capture hook"));
+    if cfg!(windows) {
+        assert!(outcome.diff.contains("\"capture\""));
+        assert!(outcome.diff.contains("\"hook\""));
+    } else {
+        assert!(outcome.diff.contains("capture hook"));
+    }
     assert!(outcome.diff.contains("mcpServers"));
     assert_eq!(outcome.backup_path, "");
     assert_eq!(machine.read(".claude/settings.json")?, SETTINGS);
@@ -519,6 +549,7 @@ fn hermes_recall_is_detected_from_its_yaml() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symlinked_config_keeps_its_link() -> TestResult {
     let machine = machine()?;
@@ -588,8 +619,8 @@ fn dsh_connect_wires_capture_and_recall_for_every_profile() -> TestResult {
         outcome.diff
     );
     let patch = machine.read(".dsh/cordis.patch.yml")?;
-    let client = fs::canonicalize(
-        machine.path("bin/node_modules/@deepseek-ai/dsh-mcp-client/lib/index.js"),
+    let client = config::fs::canonical_path(
+        &machine.path("bin/node_modules/@deepseek-ai/dsh-mcp-client/lib/index.js"),
     )?;
     assert!(patch.contains(&client.display().to_string()), "{patch}");
     assert!(patch.contains("serverName: rivethub"), "{patch}");
@@ -767,6 +798,7 @@ fn dsh_recall_only_does_not_write_the_plug_in() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
 fn isolated_dsh_install(machine: &Machine) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let store = machine.path("install/node_modules/.store/dsh@1/node_modules/@deepseek-ai");
     fs::create_dir_all(store.join("dsh/lib"))?;
@@ -779,9 +811,12 @@ fn isolated_dsh_install(machine: &Machine) -> Result<PathBuf, Box<dyn std::error
     )?;
     fs::create_dir_all(machine.path("install/node_modules/.bin"))?;
     fs::write(machine.path("install/node_modules/.bin/dsh"), "#!/bin/sh\n")?;
-    Ok(fs::canonicalize(store.join("dsh-mcp-client/lib/index.js"))?)
+    Ok(config::fs::canonical_path(
+        &store.join("dsh-mcp-client/lib/index.js"),
+    )?)
 }
 
+#[cfg(unix)]
 #[test]
 fn dsh_recall_finds_the_client_of_an_isolated_install() -> TestResult {
     let machine = machine()?;
@@ -798,6 +833,7 @@ fn dsh_recall_finds_the_client_of_an_isolated_install() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn dsh_recall_follows_a_launcher_that_hands_off_to_mise() -> TestResult {
     use std::os::unix::fs::PermissionsExt as _;
@@ -823,6 +859,7 @@ fn dsh_recall_follows_a_launcher_that_hands_off_to_mise() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn dsh_recall_does_not_ask_mise_about_a_launcher_that_is_not_its_own() -> TestResult {
     use std::os::unix::fs::PermissionsExt as _;
@@ -1050,7 +1087,9 @@ fn hermes_recall_connects_and_disconnects_leaving_the_config_as_it_was() -> Test
         .and_then(serde_yaml_ng::Value::as_str)
         .ok_or("the wrapper script")?;
     let env_file = machine.path(".rivethub/.env");
-    assert!(script.contains(&env_file.to_string_lossy().into_owned()));
+    let env_text = env_file.to_string_lossy();
+    let expected_env = shlex::try_quote(&env_text)?;
+    assert!(script.contains(expected_env.as_ref()), "{script}");
     assert!(script.ends_with(&format!("exec {RH} mcp")));
     assert_eq!(
         machine.probe("hermes")?.recall.state,

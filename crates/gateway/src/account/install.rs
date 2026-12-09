@@ -1,6 +1,9 @@
 use jiff::civil::Date;
 use std::io::Write as _;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -65,10 +68,15 @@ impl AccountFiles {
 }
 
 pub(crate) fn private_folder(path: &Path) -> Result<(), AccountError> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)?;
+    let existed = path.exists();
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(path)?;
+    if !existed {
+        config::fs::set_private_dir(path)?;
+    }
     Ok(())
 }
 
@@ -79,14 +87,43 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), AccountErro
     let mut staged = path.as_os_str().to_owned();
     staged.push(format!(".{}.tmp", Uuid::new_v4().simple()));
     let staged = PathBuf::from(staged);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&staged)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    std::fs::rename(&staged, path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    #[cfg(windows)]
+    options.share_mode(0);
+    let mut file = options.open(&staged)?;
+    #[cfg(windows)]
+    if let Err(error) = config::fs::set_private_file(&staged).and_then(|()| {
+        if config::fs::is_shared_file_handle(&file)? {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "staged private account file retained shared Windows ACL",
+            ))
+        } else {
+            Ok(())
+        }
+    }) {
+        drop(file);
+        drop(std::fs::remove_file(&staged));
+        return Err(error.into());
+    }
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written {
+        drop(std::fs::remove_file(&staged));
+        return Err(error.into());
+    }
+    #[cfg(not(windows))]
+    if let Err(error) = config::fs::set_private_file(&staged) {
+        drop(std::fs::remove_file(&staged));
+        return Err(error.into());
+    }
+    if let Err(error) = std::fs::rename(&staged, path) {
+        drop(std::fs::remove_file(&staged));
+        return Err(error.into());
+    }
     Ok(())
 }
 

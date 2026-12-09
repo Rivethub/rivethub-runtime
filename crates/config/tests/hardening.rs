@@ -1,5 +1,8 @@
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStringExt as _;
+#[cfg(windows)]
+use std::os::windows::ffi::OsStringExt as _;
 
 use config::{ConfigError, Environment, Paths};
 
@@ -21,11 +24,12 @@ fn state_paths_require_an_absolute_home() -> TestResult {
         ));
         assert!(config::adopt_legacy_state(&env).is_err());
     }
-    let paths = Paths::new(&Environment::from_vars([("HOME", "/home/user")]))?;
-    assert_eq!(
-        paths.state_dir(),
-        std::path::Path::new("/home/user/.rivethub")
-    );
+    #[cfg(windows)]
+    let (sample_home, expected_state) = (r"C:\Users\user", r"C:\Users\user\.rivethub");
+    #[cfg(not(windows))]
+    let (sample_home, expected_state) = ("/home/user", "/home/user/.rivethub");
+    let paths = Paths::new(&Environment::from_vars([("HOME", sample_home)]))?;
+    assert_eq!(paths.state_dir(), std::path::Path::new(expected_state));
     Ok(())
 }
 
@@ -43,7 +47,11 @@ fn substitutions_preserve_unicode_quoting_and_literal_dollars() -> TestResult {
 
 #[test]
 fn non_utf8_substitution_is_an_error() -> TestResult {
-    let env = Environment::from_vars([(OsString::from("VALUE"), OsString::from_vec(vec![0xff]))]);
+    #[cfg(unix)]
+    let non_utf8 = OsString::from_vec(vec![0xff]);
+    #[cfg(windows)]
+    let non_utf8 = OsString::from_wide(&[0xD800]);
+    let env = Environment::from_vars([(OsString::from("VALUE"), non_utf8)]);
     let mut document: serde_yaml_ng::Value = serde_yaml_ng::from_str("text: '${VALUE}'")?;
     assert!(
         matches!(config::resolve_env_vars_with(&env, &mut document), Err(ConfigError::EnvironmentText { name }) if name == "VALUE")

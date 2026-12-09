@@ -147,10 +147,8 @@ fn gateway_section_names(home: &Path) -> Result<(), Box<dyn std::error::Error>> 
 }
 
 fn sqlite_document(database: &Path, extra: &str) -> String {
-    format!(
-        "memory:\n  backend: sqlite\n  sqlite:\n    path: \"{}\"\n{extra}",
-        database.display()
-    )
+    let quoted = database.display().to_string().replace('\'', "''");
+    format!("memory:\n  backend: sqlite\n  sqlite:\n    path: '{quoted}'\n{extra}")
 }
 
 fn load_text(

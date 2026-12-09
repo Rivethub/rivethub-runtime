@@ -415,13 +415,16 @@ async fn the_bundle_never_shows_where_the_flagged_text_is() {
             .collect::<Vec<_>>(),
         [(1, FlagMark::Open), (2, FlagMark::Open)]
     );
-    let local = flagged.out.with_file_name("a.clean.review.local.json");
-    let mode = std::os::unix::fs::PermissionsExt::mode(
-        &std::fs::metadata(&local)
-            .expect("local review file")
-            .permissions(),
-    );
-    assert_eq!(mode & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        let local = flagged.out.with_file_name("a.clean.review.local.json");
+        let mode = std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(&local)
+                .expect("local review file")
+                .permissions(),
+        );
+        assert_eq!(mode & 0o777, 0o600);
+    }
     flagging_stub.close().await.expect("stub shuts down");
     quiet_stub.close().await.expect("stub shuts down");
 }

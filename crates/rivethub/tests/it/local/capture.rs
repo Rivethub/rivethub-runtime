@@ -62,7 +62,8 @@ async fn run_hook_with(
     payload: &str,
     vars: &[(&str, &str)],
 ) -> TestResult<std::process::Output> {
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_rh"))
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_rh"));
+    command
         .args(["capture", "hook"])
         .env_clear()
         .env("HOME", home)
@@ -72,8 +73,9 @@ async fn run_hook_with(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
+        .kill_on_drop(true);
+    crate::process::preserve_system_env(&mut command);
+    let mut child = command.spawn()?;
     let mut stdin = child.stdin.take().ok_or("missing stdin")?;
     stdin.write_all(payload.as_bytes()).await?;
     drop(stdin);

@@ -3,6 +3,7 @@ use std::path::Path;
 
 use capture::share_policy::SharePolicy;
 use config::{Config, Environment, Paths};
+#[cfg(unix)]
 use nix::sys::statvfs::{Statvfs, statvfs};
 use serde::{Deserialize, Serialize};
 use sqlx::Row as _;
@@ -197,10 +198,10 @@ async fn service_check(env: &Environment) -> Option<Check> {
     }
 }
 
+#[cfg(unix)]
 fn service_unit_check(env: &Environment) -> Result<Option<Check>, config::ConfigError> {
     let paths = Paths::new(env)?;
-    let path =
-        crate::service::Scope::for_uid(nix::unistd::geteuid().as_raw()).unit_path(paths.home());
+    let path = crate::service::Scope::current().unit_path(paths.home());
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -226,6 +227,11 @@ fn service_unit_check(env: &Environment) -> Result<Option<Check>, config::Config
             values = ignored.join(", ")
         ),
     )))
+}
+
+#[cfg(not(unix))]
+fn service_unit_check(_env: &Environment) -> Result<Option<Check>, config::ConfigError> {
+    Ok(None)
 }
 
 fn model_check(config: &Config) -> Option<Check> {
@@ -260,13 +266,34 @@ fn state_checks(path: &Path) -> Vec<Check> {
             ),
             Err(error) => Check::fail(CheckName::StateDirectory, error),
         };
-    let disk = match statvfs(path) {
-        Ok(stats) => disk_check(available_bytes(&stats)),
+    let disk = match available_space(path) {
+        Ok(bytes) => disk_check(bytes),
         Err(error) => Check::fail(CheckName::DiskSpace, error),
     };
     vec![writable, disk]
 }
 
+#[cfg(unix)]
+fn available_space(path: &Path) -> std::io::Result<u64> {
+    statvfs(path)
+        .map(|stats| available_bytes(&stats))
+        .map_err(std::io::Error::from)
+}
+
+#[cfg(windows)]
+fn available_space(path: &Path) -> std::io::Result<u64> {
+    fs4::available_space(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn available_space(_path: &Path) -> std::io::Result<u64> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "disk space check is unsupported on this platform",
+    ))
+}
+
+#[cfg(unix)]
 #[cfg_attr(target_os = "linux", expect(clippy::useless_conversion))]
 fn available_bytes(stats: &Statvfs) -> u64 {
     u64::from(stats.blocks_available()).saturating_mul(stats.fragment_size())

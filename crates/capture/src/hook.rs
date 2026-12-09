@@ -8,6 +8,7 @@ mod tool;
 mod transcript_batch;
 
 use jiff::Timestamp;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -42,6 +43,7 @@ pub const AGENT: &str = "rivet-claude";
 pub const CHANNEL: &str = "claude-code";
 const FALLBACK_TITLE: &str = "Claude Code session";
 const LOG_FILE: &str = "claude-capture.log";
+#[cfg(unix)]
 const LOG_MODE: u32 = 0o644;
 const INGEST_TOKEN_CHARS: usize = 9;
 const REPLY_WAIT: Duration = Duration::from_secs(5);
@@ -365,12 +367,14 @@ async fn append_log(target: &Path, line: &str) -> std::io::Result<()> {
     if let Some(dir) = target.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
+    #[cfg(unix)]
     let fresh = !tokio::fs::try_exists(target).await?;
     let mut file = tokio::fs::OpenOptions::new()
         .append(true)
         .create(true)
         .open(target)
         .await?;
+    #[cfg(unix)]
     if fresh {
         tokio::fs::set_permissions(target, std::fs::Permissions::from_mode(LOG_MODE)).await?;
     }

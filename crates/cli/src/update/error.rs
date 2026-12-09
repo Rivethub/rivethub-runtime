@@ -3,12 +3,12 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
     #[error("cannot read this node's hostname: {0}")]
-    Hostname(#[from] nix::errno::Errno),
+    Hostname(std::io::Error),
     #[error("this node's hostname is not Unicode")]
     HostnameEncoding,
     #[error(transparent)]
     Config(#[from] config::ConfigError),
-    #[error("update requires Linux x86_64 or aarch64, or macOS")]
+    #[error("update requires Linux x86_64 or aarch64, macOS, or Windows x86_64")]
     Platform,
     #[error("invalid release version: {0}")]
     Version(String),
@@ -41,7 +41,7 @@ pub enum UpdateError {
     #[error(
         "the local node (PID {pid}) did not stop within {seconds}s of SIGTERM; the new binary is installed, run `rh stop` and `rh local --ensure`"
     )]
-    Stopping { pid: i32, seconds: u64 },
+    Stopping { pid: u32, seconds: u64 },
     #[error("release archive must contain exactly one regular file named {0}")]
     Archive(&'static str),
     #[error("release download failed: {0}")]
@@ -86,6 +86,14 @@ pub enum UpdateError {
     Revision,
     #[error("update I/O failed: {0}")]
     Io(#[from] std::io::Error),
+    #[error(
+        "update replacement failed ({install}) and restoring previous binaries also failed ({rollback}); recover manually from {backups}"
+    )]
+    Rollback {
+        install: std::io::Error,
+        rollback: String,
+        backups: String,
+    },
     #[error("update task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
     #[error("update command failed: {0}")]

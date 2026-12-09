@@ -1,6 +1,5 @@
 use jiff::Timestamp;
 use std::collections::BTreeMap;
-use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -499,16 +498,9 @@ impl LoginStore {
     fn write(&self, records: &Records) -> Result<(), ServerError> {
         let parent = self.file.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(parent)?;
-        let mut partial = tempfile::Builder::new()
-            .prefix(".share-logins-")
-            .tempfile_in(parent)?;
         let text =
             serde_json::to_vec(records).map_err(|error| ServerError::Store(error.to_string()))?;
-        partial.write_all(&text)?;
-        partial.as_file().sync_all()?;
-        partial
-            .persist(&self.file)
-            .map_err(|error| ServerError::Io(error.error))?;
+        config::fs::write_private_file_staged(&self.file, &text)?;
         Ok(())
     }
 }

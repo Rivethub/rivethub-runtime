@@ -200,6 +200,7 @@ async fn status_and_doctor_state_the_hub_policy() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn doctor_warns_when_systemd_would_ignore_the_environment_file() {
     let home = home();
