@@ -223,13 +223,15 @@ pub(super) fn node_pid_alive(directory: &Path, pid: u32) -> std::io::Result<bool
 
 #[cfg(windows)]
 fn write_windows_private_staged(destination: &Path, content: &str) -> Result<(), StateError> {
+    use std::hash::{BuildHasher as _, RandomState};
     use std::os::windows::fs::OpenOptionsExt as _;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nonce = RandomState::new().hash_one((std::process::id(), seq));
     let mut staged_os = destination.as_os_str().to_os_string();
-    staged_os.push(format!(".{}.{seq}.tmp", std::process::id()));
+    staged_os.push(format!(".{}.{seq}-{nonce:016x}.tmp", std::process::id()));
     let staged = PathBuf::from(staged_os);
     let mut options = OpenOptions::new();
     options

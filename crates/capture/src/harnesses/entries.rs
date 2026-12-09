@@ -167,6 +167,49 @@ pub(super) fn capture_hook_harness(text: &str) -> Option<String> {
     Some(named.unwrap_or_else(|| "claude-code".to_owned()))
 }
 
+#[cfg(any(windows, test))]
+fn has_shell_operator(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c,
+            ';' | '&' | '|' | '<' | '>' | '(' | ')' | '`' | '$' | '\n' | '\r' | '\'' | '"'
+        )
+    })
+}
+
+#[cfg(any(windows, test))]
+fn standalone_shell_capture_harness(command: &str) -> Option<&str> {
+    let trimmed = command.trim();
+    let (exe, after) = if let Some(rest) = trimmed.strip_prefix('"') {
+        let (exe, after) = rest.split_once('"')?;
+        if !after.starts_with(char::is_whitespace) {
+            return None;
+        }
+        (exe, after)
+    } else if let Some(rest) = trimmed.strip_prefix('\'') {
+        let (exe, after) = rest.split_once('\'')?;
+        if !after.starts_with(char::is_whitespace) {
+            return None;
+        }
+        (exe, after)
+    } else {
+        let (exe, after) = trimmed.split_once(char::is_whitespace)?;
+        if has_shell_operator(exe) {
+            return None;
+        }
+        (exe, after)
+    };
+    if exe.contains(['\n', '\r']) || !is_rh(exe) || has_shell_operator(after) {
+        return None;
+    }
+    let tail: Vec<&str> = after.split_whitespace().collect();
+    match tail.as_slice() {
+        ["capture", "hook"] => Some("claude-code"),
+        ["capture", "hook", "--harness", named] => Some(named),
+        _ => None,
+    }
+}
+
 impl HookGroup {
     pub(super) fn runs_capture(&self, harness: &str) -> bool {
         self.hooks.iter().any(|hook| {
@@ -183,7 +226,16 @@ impl HookGroup {
 
     #[cfg(windows)]
     pub(super) fn is_legacy_shell_capture(&self, harness: &str) -> bool {
-        self.is_rh_capture(harness) && self.hooks.iter().all(|hook| hook.args.is_empty())
+        matches!(
+            self.hooks.as_slice(),
+            [hook]
+                if hook.args.is_empty()
+                    && hook
+                        .command
+                        .as_deref()
+                        .and_then(standalone_shell_capture_harness)
+                        == Some(harness)
+        )
     }
 }
 
@@ -225,5 +277,38 @@ mod tests {
             Some("codex")
         );
         assert_eq!(capture_hook_harness("other capture hook"), None);
+    }
+
+    #[test]
+    fn standalone_legacy_shell_capture_rejects_user_wrapped_commands() {
+        assert_eq!(
+            standalone_shell_capture_harness("/home/u/.local/bin/rh capture hook"),
+            Some("claude-code")
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("\"/home/u/with space/rh\" capture hook"),
+            Some("claude-code")
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("'/home/u/with (paren)/rh' capture hook"),
+            Some("claude-code")
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("/x/rh capture hook --harness codex"),
+            Some("codex")
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("/x/rh capture hook && notify"),
+            None
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("FOO=1 /x/rh capture hook"),
+            None
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("/x/rh capture hook --extra"),
+            None
+        );
+        assert_eq!(standalone_shell_capture_harness("\"/x/rh\"&&notify"), None);
     }
 }
