@@ -543,6 +543,15 @@ mod tests {
         let quoted =
             super::super::powershell_quote(r"C:\Program Files\O'Connor\rh.exe").unwrap_or_default();
         assert_eq!(quoted, r"'C:\Program Files\O''Connor\rh.exe'");
+        let curly = super::super::powershell_quote(
+            "C:\\Program Files\\O\u{2019}Connor\\\u{2018}\u{201A}\u{201B}\\rh.exe",
+        )
+        .unwrap_or_default();
+        assert_eq!(
+            curly,
+            "'C:\\Program Files\\O\u{2019}\u{2019}Connor\\\u{2018}\u{2018}\u{201A}\u{201A}\u{201B}\u{201B}\\rh.exe'"
+        );
+        assert!(super::super::powershell_quote("bad\npath").is_err());
         if cfg!(windows) {
             let rendered = render_group(
                 HookEvent {

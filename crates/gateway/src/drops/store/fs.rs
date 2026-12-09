@@ -29,19 +29,14 @@ pub(super) fn nofollow() -> i32 {
     nix::fcntl::OFlag::O_NOFOLLOW.bits()
 }
 
-pub(super) async fn open_private_new(path: &Path) -> std::io::Result<tokio::fs::File> {
-    let file = private_create_options().open(path).await?;
-    #[cfg(windows)]
-    {
-        let owned = path.to_path_buf();
-        tokio::task::spawn_blocking(move || config::fs::set_private_file(&owned))
-            .await
-            .map_err(std::io::Error::other)??;
-    }
-    Ok(file)
+#[cfg(windows)]
+pub(super) async fn protect_drop_file(path: std::path::PathBuf) -> std::io::Result<()> {
+    tokio::task::spawn_blocking(move || config::fs::set_private_file(&path))
+        .await
+        .map_err(std::io::Error::other)?
 }
 
-fn private_create_options() -> tokio::fs::OpenOptions {
+pub(super) fn private_create_options() -> tokio::fs::OpenOptions {
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

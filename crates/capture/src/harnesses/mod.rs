@@ -27,8 +27,16 @@ pub(super) fn powershell_quote(value: &str) -> Result<String, String> {
     if value.contains(['\0', '\n', '\r']) {
         return Err("argument contains an unsupported control character".to_owned());
     }
-    let escaped = value.replace('\'', "''");
-    Ok(format!("'{escaped}'"))
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for ch in value.chars() {
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(ch);
+        }
+        out.push(ch);
+    }
+    out.push('\'');
+    Ok(out)
 }
 
 #[cfg(not(windows))]

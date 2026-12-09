@@ -18,7 +18,9 @@ use super::{AGE_HEADER, DropId, DropsConfig, OpenError};
 use crate::tenancy::UserId;
 #[cfg(unix)]
 use fs::nofollow;
-use fs::{check_root, digest, logged, open_private_new, remove, unlink};
+#[cfg(windows)]
+use fs::protect_drop_file;
+use fs::{check_root, digest, logged, private_create_options, remove, unlink};
 use index::{Entry, Fate, Index};
 
 mod fs;
@@ -299,7 +301,11 @@ impl Store {
         S: Stream<Item = Result<Bytes, axum::Error>> + Unpin,
     {
         let id = reservation.id.clone();
-        let mut file = open_private_new(&self.path(&id, Part::Body)).await?;
+        let mut file = private_create_options()
+            .open(self.path(&id, Part::Body))
+            .await?;
+        #[cfg(windows)]
+        protect_drop_file(self.path(&id, Part::Body)).await?;
         let mut hasher = Sha256::new();
         let mut total: u64 = 0;
         let mut header: usize = 0;
@@ -337,7 +343,11 @@ impl Store {
             expires_at,
         };
         let text = serde_json::to_vec(&record).map_err(std::io::Error::other)?;
-        let mut draft = open_private_new(&self.path(&id, Part::RecordDraft)).await?;
+        let mut draft = private_create_options()
+            .open(self.path(&id, Part::RecordDraft))
+            .await?;
+        #[cfg(windows)]
+        protect_drop_file(self.path(&id, Part::RecordDraft)).await?;
         draft.write_all(&text).await?;
         draft.sync_all().await?;
         drop(draft);
