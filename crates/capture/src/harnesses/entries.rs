@@ -115,23 +115,104 @@ pub(super) struct HookCommand {
 }
 
 impl HookCommand {
-    pub(super) fn invocation(&self) -> String {
-        let mut parts: Vec<&str> = self.command.as_deref().into_iter().collect();
-        parts.extend(self.args.iter().map(String::as_str));
-        parts.join(" ")
+    pub(super) fn capture_harness(&self) -> Option<String> {
+        if self.args.is_empty() {
+            return self.command.as_deref().and_then(capture_hook_harness);
+        }
+        let binary = self.command.as_deref()?;
+        if !is_rh(binary) {
+            return None;
+        }
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        match args.as_slice() {
+            ["capture", "hook", rest @ ..] => {
+                let named = rest
+                    .windows(2)
+                    .find(|pair| matches!(pair, [flag, _] if *flag == "--harness"))
+                    .and_then(|pair| pair.get(1).copied());
+                Some(named.unwrap_or("claude-code").to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_standalone_capture(&self, harness: &str) -> bool {
+        if self.args.is_empty() {
+            return self
+                .command
+                .as_deref()
+                .and_then(standalone_shell_capture_harness)
+                == Some(harness);
+        }
+        let Some(binary) = self.command.as_deref() else {
+            return false;
+        };
+        if !is_rh(binary) {
+            return false;
+        }
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        matches!(args.as_slice(), ["capture", "hook"] if harness == "claude-code")
+            || matches!(args.as_slice(), ["capture", "hook", "--harness", named] if *named == harness)
     }
 }
 
-fn words(text: &str) -> Vec<String> {
-    #[cfg(windows)]
-    let cleaned = text.replace(['"', '\''], "");
-    #[cfg(not(windows))]
-    let cleaned = text.replace(['"', '\'', '\\'], "");
-    cleaned
-        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
-        .filter(|word| !word.is_empty())
-        .map(str::to_owned)
-        .collect()
+fn command_segments(line: &str) -> Vec<Vec<String>> {
+    let mut segments = Vec::new();
+    let mut current_seg = Vec::new();
+    let mut current_word = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some('"') if ch == '\\' && (!cfg!(windows) || chars.peek() == Some(&'"')) => {
+                if let Some(next) = chars.next() {
+                    current_word.push(next);
+                }
+            }
+            Some(_) => current_word.push(ch),
+            None => match ch {
+                '\'' | '"' => {
+                    quote = Some(ch);
+                    in_word = true;
+                }
+                '\\' if !cfg!(windows) => {
+                    if let Some(next) = chars.next() {
+                        current_word.push(next);
+                        in_word = true;
+                    }
+                }
+                '#' if !in_word => break,
+                c if c.is_whitespace() => {
+                    if in_word {
+                        current_seg.push(std::mem::take(&mut current_word));
+                        in_word = false;
+                    }
+                }
+                ';' | '&' | '|' | '(' | ')' => {
+                    if in_word {
+                        current_seg.push(std::mem::take(&mut current_word));
+                        in_word = false;
+                    }
+                    if !current_seg.is_empty() {
+                        segments.push(std::mem::take(&mut current_seg));
+                    }
+                }
+                _ => {
+                    current_word.push(ch);
+                    in_word = true;
+                }
+            },
+        }
+    }
+    if in_word {
+        current_seg.push(current_word);
+    }
+    if !current_seg.is_empty() {
+        segments.push(current_seg);
+    }
+    segments
 }
 
 fn is_named(word: &str, binary: &str) -> bool {
@@ -155,24 +236,32 @@ fn is_rh(word: &str) -> bool {
 }
 
 pub(super) fn capture_hook_harness(text: &str) -> Option<String> {
-    let active = text
-        .lines()
-        .filter(|line| !line.trim_start().starts_with('#'))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let words = words(&active);
-    let at = words.windows(3).position(
-        |triple| matches!(triple, [binary, capture, hook] if is_rh(binary) && capture == "capture" && hook == "hook"),
-    )?;
-    let rest = words.get(at + 3..).unwrap_or(&[]);
-    let named = rest
-        .windows(2)
-        .find(|pair| matches!(pair, [flag, _] if flag == "--harness"))
-        .and_then(|pair| pair.get(1).cloned());
-    Some(named.unwrap_or_else(|| "claude-code".to_owned()))
+    for line in text.lines() {
+        for segment in command_segments(line) {
+            let mut words = segment.as_slice();
+            while let Some((first, rest)) = words.split_first() {
+                if is_shell_assignment(first) || first == "exec" {
+                    words = rest;
+                } else {
+                    break;
+                }
+            }
+            if let [binary, capture, hook, rest @ ..] = words
+                && is_rh(binary)
+                && capture == "capture"
+                && hook == "hook"
+            {
+                let named = rest
+                    .windows(2)
+                    .find(|pair| matches!(pair, [flag, _] if flag == "--harness"))
+                    .and_then(|pair| pair.get(1).cloned());
+                return Some(named.unwrap_or_else(|| "claude-code".to_owned()));
+            }
+        }
+    }
+    None
 }
 
-#[cfg(any(windows, test))]
 fn has_shell_operator(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(
@@ -182,11 +271,15 @@ fn has_shell_operator(text: &str) -> bool {
     })
 }
 
-#[cfg(any(windows, test))]
 fn is_shell_assignment(word: &str) -> bool {
-    let Some((name, _)) = word.split_once('=') else {
+    let Some((lhs, _)) = word.split_once('=') else {
         return false;
     };
+    let lhs = lhs.strip_suffix('+').unwrap_or(lhs);
+    let name = lhs.split_once('[').map_or(
+        lhs,
+        |(name, rest)| if rest.ends_with(']') { name } else { lhs },
+    );
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -195,7 +288,6 @@ fn is_shell_assignment(word: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-#[cfg(any(windows, test))]
 fn standalone_shell_capture_harness(command: &str) -> Option<&str> {
     let trimmed = command.trim();
     if trimmed.contains(['\n', '\r']) {
@@ -218,7 +310,7 @@ fn standalone_shell_capture_harness(command: &str) -> Option<&str> {
         if exe.starts_with(['#', '~'])
             || is_shell_assignment(exe)
             || has_shell_operator(exe)
-            || exe.contains(['*', '?'])
+            || exe.contains(['*', '?', '[', '{'])
         {
             return None;
         }
@@ -237,29 +329,24 @@ fn standalone_shell_capture_harness(command: &str) -> Option<&str> {
 
 impl HookGroup {
     pub(super) fn runs_capture(&self, harness: &str) -> bool {
-        self.hooks.iter().any(|hook| {
-            capture_hook_harness(&hook.invocation()).is_some_and(|named| named == harness)
-        })
+        self.hooks
+            .iter()
+            .any(|hook| hook.capture_harness().as_deref() == Some(harness))
     }
 
     pub(super) fn is_rh_capture(&self, harness: &str) -> bool {
         !self.hooks.is_empty()
-            && self.hooks.iter().all(|hook| {
-                capture_hook_harness(&hook.invocation()).is_some_and(|named| named == harness)
-            })
+            && self
+                .hooks
+                .iter()
+                .all(|hook| hook.is_standalone_capture(harness))
     }
 
     #[cfg(windows)]
     pub(super) fn is_legacy_shell_capture(&self, harness: &str) -> bool {
         matches!(
             self.hooks.as_slice(),
-            [hook]
-                if hook.args.is_empty()
-                    && hook
-                        .command
-                        .as_deref()
-                        .and_then(standalone_shell_capture_harness)
-                        == Some(harness)
+            [hook] if hook.args.is_empty() && hook.is_standalone_capture(harness)
         )
     }
 }
@@ -304,7 +391,16 @@ mod tests {
         assert_eq!(capture_hook_harness("other capture hook"), None);
         assert_eq!(capture_hook_harness("#/c/Tools/rh capture hook"), None);
         assert_eq!(
+            capture_hook_harness("# user hook\necho /c/Tools/rh capture hook"),
+            None
+        );
+        assert_eq!(capture_hook_harness("true # /x/rh capture hook"), None);
+        assert_eq!(
             capture_hook_harness("# note\n/c/Tools/rh capture hook").as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(
+            capture_hook_harness("echo ok && /c/Tools/rh capture hook").as_deref(),
             Some("claude-code")
         );
         assert_eq!(
@@ -349,6 +445,18 @@ mod tests {
         );
         assert_eq!(
             standalone_shell_capture_harness("FOO=/x/rh capture hook"),
+            None
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("FOO+=/x/rh capture hook"),
+            None
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("/c/Tools[01]/rh capture hook"),
+            None
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("/c/Tools{,-custom}/rh capture hook"),
             None
         );
         assert_eq!(

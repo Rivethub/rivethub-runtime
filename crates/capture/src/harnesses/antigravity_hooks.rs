@@ -6,7 +6,6 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::entries::HookCommand;
-use super::entries::capture_hook_harness;
 use super::install::InstallView;
 use super::install::config;
 use super::install::view;
@@ -56,14 +55,14 @@ impl AntigravityNamedHook {
             if self
                 .post_invocation
                 .iter()
-                .any(|cmd| capture_hook_harness(&cmd.invocation()).is_some_and(|named| named == id))
+                .any(|cmd| cmd.capture_harness().as_deref() == Some(id))
             {
                 found.push(AntigravityEvent::PostInvocation);
             }
             if self
                 .stop
                 .iter()
-                .any(|cmd| capture_hook_harness(&cmd.invocation()).is_some_and(|named| named == id))
+                .any(|cmd| cmd.capture_harness().as_deref() == Some(id))
             {
                 found.push(AntigravityEvent::Stop);
             }
@@ -77,10 +76,7 @@ impl AntigravityNamedHook {
             .iter()
             .chain(self.stop.iter())
             .collect();
-        !all.is_empty()
-            && all
-                .into_iter()
-                .all(|cmd| capture_hook_harness(&cmd.invocation()).is_some_and(|named| named == id))
+        !all.is_empty() && all.into_iter().all(|cmd| cmd.is_standalone_capture(id))
     }
 }
 
