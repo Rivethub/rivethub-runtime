@@ -155,10 +155,12 @@ fn is_rh(word: &str) -> bool {
 }
 
 pub(super) fn capture_hook_harness(text: &str) -> Option<String> {
-    if text.trim_start().starts_with('#') {
-        return None;
-    }
-    let words = words(text);
+    let active = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let words = words(&active);
     let at = words.windows(3).position(
         |triple| matches!(triple, [binary, capture, hook] if is_rh(binary) && capture == "capture" && hook == "hook"),
     )?;
@@ -175,9 +177,22 @@ fn has_shell_operator(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(
             c,
-            ';' | '&' | '|' | '<' | '>' | '(' | ')' | '`' | '$' | '%' | '\n' | '\r' | '\'' | '"'
+            ';' | '&' | '|' | '<' | '>' | '(' | ')' | '`' | '$' | '%' | '\'' | '"'
         )
     })
+}
+
+#[cfg(any(windows, test))]
+fn is_shell_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 #[cfg(any(windows, test))]
@@ -201,8 +216,9 @@ fn standalone_shell_capture_harness(command: &str) -> Option<&str> {
     } else {
         let (exe, after) = trimmed.split_once(char::is_whitespace)?;
         if exe.starts_with(['#', '~'])
+            || is_shell_assignment(exe)
             || has_shell_operator(exe)
-            || exe.contains(['=', '*', '?', '[', '{'])
+            || exe.contains(['*', '?'])
         {
             return None;
         }
@@ -288,6 +304,10 @@ mod tests {
         assert_eq!(capture_hook_harness("other capture hook"), None);
         assert_eq!(capture_hook_harness("#/c/Tools/rh capture hook"), None);
         assert_eq!(
+            capture_hook_harness("# note\n/c/Tools/rh capture hook").as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(
             capture_hook_harness("/x/Tools#1/rh capture hook").as_deref(),
             Some("claude-code")
         );
@@ -301,6 +321,10 @@ mod tests {
         );
         assert_eq!(
             standalone_shell_capture_harness("/x/Tools#1/rh capture hook"),
+            Some("claude-code")
+        );
+        assert_eq!(
+            standalone_shell_capture_harness("/x/Tools=1/rh capture hook"),
             Some("claude-code")
         );
         assert_eq!(
