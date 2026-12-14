@@ -41,6 +41,25 @@ const CLAIMS_SQL: &str = "SELECT (SELECT g.id FROM rh_entity_facts g
       WHERE f.topic_id = ?1
       ORDER BY c.at, c.recorded_at, c.id";
 
+const REVIEW_CLAIMS_SQL: &str = "WITH named AS (
+         SELECT f.id, f.key, f.topic_id,
+                first_value(f.id) OVER (PARTITION BY f.topic_id, f.key
+                                        ORDER BY f.created_at, f.id) AS fact
+           FROM rh_entity_facts f
+     ), open AS (
+         SELECT n.fact
+           FROM rh_entity_fact_claims c JOIN named n ON n.id = c.fact_id
+          GROUP BY n.fact
+         HAVING count(DISTINCT c.value) > 1
+             OR max(NOT c.settled AND c.session_id IS NOT NULL)
+     )
+     SELECT n.fact, n.key, c.value, c.actor, c.pinned, c.session_id, c.summary_id, c.evidence,
+            c.at, c.recorded_at, c.owner_user_id, c.settled, n.topic_id
+       FROM open o
+       JOIN named n ON n.fact = o.fact
+       JOIN rh_entity_fact_claims c ON c.fact_id = n.id
+      ORDER BY n.topic_id, c.at, c.recorded_at, c.id";
+
 const LINKS_SQL: &str = "SELECT DISTINCT f.topic_id, c.session_id
        FROM rh_entity_fact_claims c
        JOIN rh_entity_facts f ON f.id = c.fact_id
@@ -319,6 +338,28 @@ impl FactStore for SqliteStore {
         let entity = entity.to_string();
         self.facts("fact claims", move |conn| claims_on(conn, &entity))
             .await
+    }
+
+    async fn review_claims(&self) -> Result<Vec<(TopicId, Claim)>, FactError> {
+        self.facts("review claims", move |conn| {
+            let rows = conn
+                .prepare(REVIEW_CLAIMS_SQL)
+                .and_then(|mut statement| {
+                    statement
+                        .query_map([], |row| Ok((row.get::<_, String>(12)?, read_claim(row)?)))?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .map_err(failed("review claims"))?;
+            rows.iter()
+                .map(|(entity, row)| {
+                    Ok((
+                        TopicId::from_str(entity).map_err(|error| invalid("fact entity", error))?,
+                        claim(row)?,
+                    ))
+                })
+                .collect()
+        })
+        .await
     }
 
     async fn session_links(&self) -> Result<Vec<SessionLink>, FactError> {

@@ -215,6 +215,13 @@ async fn decisions_are_the_topic_page_decisions_section() -> TestResult {
 }
 
 #[tokio::test]
+async fn review_claims_are_the_facts_that_may_need_review() -> TestResult {
+    let (_directory, store) = store()?;
+    testkit::facts::review_claims_are_the_facts_that_may_need_review(&store).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn facts_keep_claims_pins_and_merges() -> TestResult {
     let (_directory, store) = store()?;
     testkit::facts::facts_keep_claims_pins_and_merges(&store).await?;
@@ -303,6 +310,13 @@ async fn every_topic_s_filing_reads_at_once() -> TestResult {
 async fn changes_list_what_the_day_recorded() -> TestResult {
     let (_directory, store) = store()?;
     testkit::changes::changes_list_what_the_day_recorded(&store).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn changes_read_only_the_facts_the_window_touched() -> TestResult {
+    let (_directory, store) = store()?;
+    testkit::changes::changes_read_only_the_facts_the_window_touched(&store).await?;
     Ok(())
 }
 

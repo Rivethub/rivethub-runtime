@@ -123,6 +123,8 @@ pub trait FactStore: Send + Sync {
 
     async fn claims(&self, entity: TopicId) -> Result<Vec<Claim>, FactError>;
 
+    async fn review_claims(&self) -> Result<Vec<(TopicId, Claim)>, FactError>;
+
     async fn session_links(&self) -> Result<Vec<SessionLink>, FactError>;
 
     async fn fact_sessions(&self, sessions: &[SessionKey]) -> Result<Vec<FactSession>, FactError>;

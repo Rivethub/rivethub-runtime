@@ -1,6 +1,8 @@
 use jiff::Timestamp;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use kernel::facts::Claim;
 use kernel::facts::FactKey;
 use kernel::facts::FactState;
 use kernel::facts::FactValue;
@@ -41,21 +43,17 @@ pub(super) async fn items(
     now: Timestamp,
 ) -> Result<Vec<Item>, ApiError> {
     let store = gateway.facts()?;
-    let entities: BTreeSet<TopicId> = store
-        .session_links()
-        .await
-        .map_err(map::error)?
-        .into_iter()
-        .map(|link| link.entity)
-        .filter(|entity| {
-            topics
-                .get(*entity)
-                .is_some_and(|topic| topic.kind == TopicKind::Entity)
-        })
-        .collect();
+    let mut claims: BTreeMap<TopicId, Vec<Claim>> = BTreeMap::new();
+    for (entity, claim) in store.review_claims().await.map_err(map::error)? {
+        if topics
+            .get(entity)
+            .is_some_and(|topic| topic.kind == TopicKind::Entity)
+        {
+            claims.entry(entity).or_default().push(claim);
+        }
+    }
     let mut found = Vec::new();
-    for entity in entities {
-        let claims = store.claims(entity).await.map_err(map::error)?;
+    for (entity, claims) in claims {
         found.extend(
             fact_reviews(&claims, now)
                 .into_iter()

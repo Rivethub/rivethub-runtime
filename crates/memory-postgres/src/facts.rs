@@ -185,6 +185,29 @@ const TOPIC_CLAIMS_SQL: &str = "SELECT f.topic_id,
       WHERE f.topic_id = ANY($1)
       ORDER BY f.topic_id, c.at, c.recorded_at, c.id";
 
+const REVIEW_CLAIMS_SQL: &str = "WITH named AS MATERIALIZED (
+         SELECT f.id, f.key, f.topic_id,
+                first_value(f.id) OVER (PARTITION BY f.topic_id, f.key
+                                        ORDER BY f.created_at, f.id) AS fact
+           FROM rh_entity_facts f
+     ), ranked AS MATERIALIZED (
+         SELECT n.fact, c.value, c.at, c.settled, c.session_id,
+                max(c.at) OVER (PARTITION BY n.fact) AS newest,
+                bool_or(c.pinned) OVER (PARTITION BY n.fact) AS held
+           FROM rh_entity_fact_claims c JOIN named n ON n.id = c.fact_id
+     ), open AS MATERIALIZED (
+         SELECT fact FROM ranked GROUP BY fact
+         HAVING count(DISTINCT value)
+                    FILTER (WHERE held OR at > newest - make_interval(secs => $1)) > 1
+             OR bool_or(at = newest AND NOT settled AND session_id IS NOT NULL)
+     )
+     SELECT n.topic_id, n.fact, n.key, c.value, c.actor, c.pinned, c.session_id, c.summary_id,
+            c.evidence, c.at, c.recorded_at, c.owner_user_id, c.settled
+       FROM open o
+       JOIN named n ON n.fact = o.fact
+       JOIN rh_entity_fact_claims c ON c.fact_id = n.id
+      ORDER BY n.topic_id, c.at, c.recorded_at, c.id";
+
 #[derive(sqlx::FromRow)]
 struct TopicClaimRow {
     topic_id: Uuid,
@@ -318,6 +341,17 @@ impl FactStore for PostgresMemory {
             .map_err(failed("fact claims"))?
             .iter()
             .map(claim)
+            .collect()
+    }
+
+    async fn review_claims(&self) -> Result<Vec<(TopicId, Claim)>, FactError> {
+        sqlx::query_as::<_, TopicClaimRow>(REVIEW_CLAIMS_SQL)
+            .bind(kernel::facts::CONFLICT_WINDOW.as_secs_f64())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed("review claims"))?
+            .iter()
+            .map(|row| claim(&row.claim).map(|stored| (TopicId::from_uuid(row.topic_id), stored)))
             .collect()
     }
 
