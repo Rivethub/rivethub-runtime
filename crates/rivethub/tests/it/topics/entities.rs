@@ -428,6 +428,10 @@ impl FactStore for ImportedFrom {
         self.inner.claims(entity).await
     }
 
+    async fn review_claims(&self) -> Result<Vec<(TopicId, Claim)>, FactError> {
+        self.inner.review_claims().await
+    }
+
     async fn session_links(&self) -> Result<Vec<SessionLink>, FactError> {
         self.inner.session_links().await
     }

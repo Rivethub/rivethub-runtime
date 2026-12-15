@@ -78,6 +78,13 @@ fn writer(
     })
 }
 
+fn settled(mut claim: NewClaim) -> NewClaim {
+    if let Said::Writer { settled, .. } = &mut claim.said {
+        *settled = true;
+    }
+    claim
+}
+
 fn you(
     entity: &Topic,
     key: &str,
@@ -196,6 +203,67 @@ where
         vec![(&first, Some("Set up web01"), 1)],
     )?;
     merged_and_deleted(store, &host, os, &second, two).await
+}
+
+fn review_keys(claims: &[kernel::facts::Claim], now: jiff::Timestamp) -> Vec<String> {
+    let mut keys: Vec<String> = kernel::review::fact_reviews(claims, now)
+        .iter()
+        .map(|review| format!("{} {}", review.state.key.as_str(), review.key))
+        .collect();
+    keys.sort();
+    keys
+}
+
+pub async fn review_claims_are_the_facts_that_may_need_review<S>(store: &S) -> Outcome
+where
+    S: TopicStore + FactStore + MemoryStore + SummaryStore,
+{
+    let first: SessionKey = session(FIRST)?.into();
+    let second: SessionKey = session(SECOND)?.into();
+    let earlier = summarized(store, first.as_str(), "Set up pve").await?;
+    let later = summarized(store, second.as_str(), "Upgrade pve").await?;
+    let pve = entity(store, "pve", "Hosts").await?;
+    store
+        .assert_facts(&[
+            settled(writer(&pve, "os", "debian", &first, earlier, 5)?),
+            settled(writer(&pve, "ram", "32 GB", &first, earlier, 5)?),
+            settled(writer(&pve, "disk", "1 TB", &first, earlier, 5)?),
+        ])
+        .await?;
+    store
+        .assert_facts(&[you(&pve, "disk", "2 TB", true, 10)?])
+        .await?;
+    store
+        .assert_facts(&[
+            settled(writer(&pve, "ram", "64 GB", &second, later, 20)?),
+            settled(writer(&pve, "disk", "4 TB", &second, later, 20)?),
+            writer(&pve, "cpu", "8 cores", &second, later, 20)?,
+        ])
+        .await?;
+    let read: Vec<kernel::facts::Claim> = store
+        .review_claims()
+        .await?
+        .into_iter()
+        .filter(|(entity, _)| *entity == pve.id)
+        .map(|(_, claim)| claim)
+        .collect();
+    let mut keys: Vec<&str> = read.iter().map(|claim| claim.key.as_str()).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    same(
+        "a settled fact nobody disputes is not read",
+        keys,
+        vec!["cpu", "disk", "ram"],
+    )?;
+    let now = at(30);
+    let whole = review_keys(&store.claims(pve.id).await?, now);
+    same("three facts need review", whole.len(), 3)?;
+    same(
+        "the review queue is the same from the narrowed read",
+        review_keys(&read, now),
+        whole,
+    )?;
+    Ok(())
 }
 
 async fn merged_and_deleted<S>(

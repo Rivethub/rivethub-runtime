@@ -231,6 +231,13 @@ async fn decisions_are_the_topic_page_decisions_section(pool: PgPool) -> TestRes
 }
 
 #[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn review_claims_are_the_facts_that_may_need_review(pool: PgPool) -> TestResult {
+    let (_directory, memory, _queue) = page_stores(pool).await?;
+    testkit::facts::review_claims_are_the_facts_that_may_need_review(&memory).await?;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
 async fn facts_keep_claims_pins_and_merges(pool: PgPool) -> TestResult {
     let (_directory, memory, _queue) = page_stores(pool).await?;
     testkit::facts::facts_keep_claims_pins_and_merges(&memory).await?;
@@ -324,6 +331,13 @@ async fn every_topic_s_filing_reads_at_once(pool: PgPool) -> TestResult {
 async fn changes_list_what_the_day_recorded(pool: PgPool) -> TestResult {
     let (_directory, memory, _queue) = page_stores(pool).await?;
     testkit::changes::changes_list_what_the_day_recorded(&memory).await?;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn changes_read_only_the_facts_the_window_touched(pool: PgPool) -> TestResult {
+    let (_directory, memory, _queue) = page_stores(pool).await?;
+    testkit::changes::changes_read_only_the_facts_the_window_touched(&memory).await?;
     Ok(())
 }
 
