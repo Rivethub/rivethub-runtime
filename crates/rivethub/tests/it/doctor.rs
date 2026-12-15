@@ -146,6 +146,42 @@ async fn postgres_doctor_checks_current_and_behind_without_migrating() {
 }
 
 #[tokio::test]
+async fn postgres_doctor_fails_when_a_search_operator_lost_its_leakproof_mark() {
+    let db = crate::pgdb::TestDb::bare().await.expect("test database");
+    let pool = db.pool();
+    let url = pool.connect_options().to_url_lossy().to_string();
+    let (home, _) = setup(
+        "memory:\n  backend: postgres\n  postgres:\n    connection_string: ${RIVETHUB_PG_URL}\n",
+    );
+    let env = Environment::from_vars([
+        (
+            "HOME".to_owned(),
+            home.path().to_str().expect("home").to_owned(),
+        ),
+        (config::POSTGRES_URL_VARIABLE.to_owned(), url),
+    ]);
+    migrate::postgres_pool(&pool).await.expect("test schema");
+    sqlx::raw_sql(
+        "ALTER FUNCTION ts_match_vq(tsvector, tsquery) NOT LEAKPROOF;
+         ALTER FUNCTION texticlike(text, text) NOT LEAKPROOF",
+    )
+    .execute(&pool)
+    .await
+    .expect("marks dropped");
+    let (exit, report) = doctor(&env).await;
+    assert_eq!(exit, Exit::Failure);
+    let check = memory(&report);
+    assert_eq!(check.status, CheckStatus::Fail);
+    assert!(
+        check
+            .message
+            .contains("LEAKPROOF: texticlike(text,text), ts_match_vq(tsvector,tsquery). "),
+        "{}",
+        check.message
+    );
+}
+
+#[tokio::test]
 async fn doctor_reports_missing_state_and_invalid_config_as_failures() {
     let (home, env) = setup("");
     std::fs::remove_dir_all(home.path().join(".rivethub")).expect("remove state");
