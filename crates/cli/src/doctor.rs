@@ -321,6 +321,21 @@ async fn schema_check(config: &Config, env: &Environment) -> Check {
     };
     match schema_status(config, env).await {
         Ok(status) if status.current == status.required && status.pending == 0 => {
+            match leaky_operators(config, env).await {
+                Ok(leaky) if leaky.is_empty() => {}
+                Ok(leaky) => {
+                    return Check::fail(CheckName::Memory, leaky_sentence(status.current, &leaky));
+                }
+                Err(error) => {
+                    return Check::warn(
+                        CheckName::Memory,
+                        format!(
+                            "Schema {} is current. Search operators could not be checked: {error}",
+                            status.current
+                        ),
+                    );
+                }
+            }
             match duplicate_note(config, env).await {
                 Ok(parked) => current_memory(status.current, foreign.as_deref(), parked.as_deref()),
                 Err(error) => Check::warn(
@@ -404,6 +419,40 @@ fn current_memory(current: i64, foreign: Option<&str>, parked: Option<&str>) -> 
     } else {
         Check::pass(CheckName::Memory, message)
     }
+}
+
+async fn leaky_operators(config: &Config, env: &Environment) -> Result<Vec<String>, sqlx::Error> {
+    if config.sqlite_selected() {
+        return Ok(Vec::new());
+    }
+    let Some(url) = config.memory_postgres_url(env) else {
+        return Ok(Vec::new());
+    };
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .connect(&url)
+        .await?;
+    let leaky = sqlx::query_scalar(
+        "SELECT p.oid::regprocedure::text FROM pg_proc p
+          WHERE p.oid IN ('ts_match_vq(tsvector,tsquery)'::regprocedure, 'textlike(text,text)'::regprocedure,
+                          'texticlike(text,text)'::regprocedure, 'textregexeq(text,text)'::regprocedure,
+                          'texticregexeq(text,text)'::regprocedure,
+                          'jsonb_object_field_text(jsonb,text)'::regprocedure)
+            AND NOT p.proleakproof
+          ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await;
+    pool.close().await;
+    leaky
+}
+
+fn leaky_sentence(current: i64, leaky: &[String]) -> String {
+    format!(
+        "Schema {current} is current, but search and capture read whole tables instead of their indexes: row-level security uses those indexes only when these operators are LEAKPROOF: {}. A superuser marks each one once per database with ALTER FUNCTION <operator> LEAKPROOF. A dump and restore into a new database drops the marks.",
+        leaky.join(", ")
+    )
 }
 
 async fn duplicate_note(config: &Config, env: &Environment) -> Result<Option<String>, sqlx::Error> {
