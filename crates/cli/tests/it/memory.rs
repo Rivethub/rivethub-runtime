@@ -856,6 +856,107 @@ async fn retry_failed_matches_a_substring_and_clears_locks(pool: PgPool) {
     assert_eq!(job_state(&pool, "other-task").await.attempts, 1);
 }
 
+async fn flag_job(pool: &PgPool, task: &str, key: &str, error: &str) {
+    sqlx::query(
+        "INSERT INTO rh_flagged_jobs (task, job_key, payload, priority, max_attempts, failures,
+             last_error, first_failed_at, last_failed_at, flagged_at)
+         VALUES ($1, $2, '{}', 0, 5, 5, $3, now(), now(), now())",
+    )
+    .bind(task)
+    .bind(key)
+    .bind(error)
+    .execute(pool)
+    .await
+    .expect("flag");
+}
+
+async fn flagged_open(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM rh_flagged_jobs")
+        .fetch_one(pool)
+        .await
+        .expect("count")
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn retry_flagged_requeues_matches_and_honors_dry_run_and_limit(pool: PgPool) {
+    install_graphile(&pool).await;
+    flag_job(&pool, "extract-entities", "a", "Maximum context length").await;
+    flag_job(&pool, "extract-entities", "b", "maximum context length").await;
+    flag_job(&pool, "extract-entities", "c", "connection reset").await;
+    flag_job(&pool, "extract-wiki", "d", "maximum context length").await;
+    let (_home, environment) = env(&[("RIVETHUB_PG_URL", &url_of(&pool))]);
+    let planned = run(
+        &[
+            "memory",
+            "retry-flagged",
+            "--task",
+            "extract-entities",
+            "--error",
+            "MAXIMUM context",
+            "--dry-run",
+            "--json",
+        ],
+        &environment,
+    )
+    .await;
+    assert_eq!(
+        planned.stdout,
+        "{\"matched\":2,\"requeued\":0,\"skipped\":0,\"dry_run\":true}\n"
+    );
+    assert_eq!(flagged_open(&pool).await, 4);
+    let limited = run(
+        &[
+            "memory",
+            "retry-flagged",
+            "--task",
+            "extract-entities",
+            "--error",
+            "maximum context",
+            "--limit",
+            "1",
+        ],
+        &environment,
+    )
+    .await;
+    assert_eq!(limited.stdout, "requeued 1 flagged job(s), skipped 0\n");
+    assert_eq!(flagged_open(&pool).await, 3);
+    let rest = run(
+        &[
+            "memory",
+            "retry-flagged",
+            "--error",
+            "maximum context",
+            "--json",
+        ],
+        &environment,
+    )
+    .await;
+    assert_eq!(
+        rest.stdout,
+        "{\"matched\":2,\"requeued\":2,\"skipped\":0,\"dry_run\":false}\n"
+    );
+    assert_eq!(flagged_open(&pool).await, 1);
+    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM graphile_worker._private_jobs")
+        .fetch_one(&pool)
+        .await
+        .expect("queued");
+    assert_eq!(queued, 3);
+}
+
+#[tokio::test]
+async fn retry_flagged_refuses_sqlite() {
+    let (_home, environment) = env(&[]);
+    let report = run(
+        &["memory", "retry-flagged", "--sqlite", "x.db"],
+        &environment,
+    )
+    .await;
+    failure(
+        &report,
+        "this command needs Postgres and cannot use --sqlite",
+    );
+}
+
 #[sqlx::test(migrator = "migrate::POSTGRES")]
 async fn requeue_revives_idle_rows_and_reports_the_cap(pool: PgPool) {
     install_graphile(&pool).await;
