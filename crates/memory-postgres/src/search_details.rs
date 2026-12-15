@@ -228,9 +228,13 @@ impl SearchRead<'_> {
                        NULL::text AS tool_result, NULL::text AS metadata, m.created_at, m.id AS message_id
                 FROM (
                     SELECT DISTINCT source.message_id
-                    FROM (SELECT p.record_id) owner
-                    LEFT JOIN rh_summaries s ON {INTERSECTS}
-                    CROSS JOIN LATERAL rh_summary_message_ids(coalesce(s.id, owner.record_id)) source
+                    FROM (
+                        SELECT s.id FROM rh_summaries s WHERE {INTERSECTS}
+                        UNION ALL
+                        SELECT p.record_id
+                        WHERE NOT EXISTS (SELECT 1 FROM rh_summaries s WHERE {INTERSECTS})
+                    ) node
+                    CROSS JOIN LATERAL rh_summary_message_ids(node.id) source
                 ) sources
                 JOIN rh_messages m ON m.id = sources.message_id
                 JOIN rh_conversations c ON c.id = m.conversation_id
