@@ -331,6 +331,41 @@ async fn migrate_through_75(pool: &PgPool) -> TestResult {
         ..sqlx::migrate::Migrator::DEFAULT
     };
     before.run(pool).await?;
+    sqlx::raw_sql(
+        "DO $$ BEGIN CREATE ROLE rh_gateway NOLOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
+         DO $$ BEGIN CREATE ROLE rh_upgrade_serving LOGIN NOSUPERUSER NOBYPASSRLS; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
+         GRANT rh_gateway TO rh_upgrade_serving;",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_upgrade_no_login_could_serve_after_is_refused_before_migrating(
+    pool: PgPool,
+) -> TestResult {
+    migrate_through_75(&pool).await?;
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "REVOKE CONNECT ON DATABASE \"{database}\" FROM PUBLIC"
+    )))
+    .execute(&pool)
+    .await?;
+    let refused = migrate::postgres_pool(&pool).await;
+    assert!(
+        matches!(refused, Err(migrate::Error::NoServingLogin)),
+        "{refused:?}"
+    );
+    let status = migrate::postgres_status_pool(&pool).await?;
+    let pending = POSTGRES
+        .migrations
+        .iter()
+        .filter(|migration| migration.version > 75)
+        .count();
+    assert_eq!((status.current, status.pending), (75, pending));
     Ok(())
 }
 

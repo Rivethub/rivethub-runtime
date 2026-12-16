@@ -314,51 +314,64 @@ fn disk_check(bytes: u64) -> Check {
     }
 }
 
+const PERSON_ROLES: i64 = 53;
+
 async fn schema_check(config: &Config, env: &Environment) -> Check {
     let foreign = match foreign_note(config).await {
         Ok(note) => note,
         Err(error) => return Check::fail(CheckName::Memory, error),
     };
     match schema_status(config, env).await {
-        Ok(status) if status.current == status.required && status.pending == 0 => {
-            match leaky_operators(config, env).await {
-                Ok(leaky) if leaky.is_empty() => {}
-                Ok(leaky) => {
-                    return Check::fail(CheckName::Memory, leaky_sentence(status.current, &leaky));
+        Ok(status) => {
+            if status.current >= PERSON_ROLES
+                && let Some(refused) = serving_login_refusal(config, env).await
+            {
+                return Check::fail(CheckName::Memory, refused);
+            }
+            if status.current == status.required && status.pending == 0 {
+                match leaky_operators(config, env).await {
+                    Ok(leaky) if leaky.is_empty() => {}
+                    Ok(leaky) => {
+                        return Check::fail(
+                            CheckName::Memory,
+                            leaky_sentence(status.current, &leaky),
+                        );
+                    }
+                    Err(error) => {
+                        return Check::warn(
+                            CheckName::Memory,
+                            format!(
+                                "Schema {} is current. Search operators could not be checked: {error}",
+                                status.current
+                            ),
+                        );
+                    }
                 }
-                Err(error) => {
-                    return Check::warn(
+                match duplicate_note(config, env).await {
+                    Ok(parked) => {
+                        current_memory(status.current, foreign.as_deref(), parked.as_deref())
+                    }
+                    Err(error) => Check::warn(
                         CheckName::Memory,
                         format!(
-                            "Schema {} is current. Search operators could not be checked: {error}",
+                            "Schema {} is current. Duplicate checks could not be counted: {error}",
                             status.current
                         ),
-                    );
+                    ),
                 }
-            }
-            match duplicate_note(config, env).await {
-                Ok(parked) => current_memory(status.current, foreign.as_deref(), parked.as_deref()),
-                Err(error) => Check::warn(
+            } else {
+                let extra = match &foreign {
+                    Some(note) => format!(" {note}"),
+                    None => String::new(),
+                };
+                Check::fail(
                     CheckName::Memory,
                     format!(
-                        "Schema {} is current. Duplicate checks could not be counted: {error}",
-                        status.current
+                        "Schema {} is not current; required {}, pending {}. Run rivethub-migrate explicitly.{extra}",
+                        status.current, status.required, status.pending
                     ),
-                ),
+                )
             }
-        }
-        Ok(status) => {
-            let extra = match &foreign {
-                Some(note) => format!(" {note}"),
-                None => String::new(),
-            };
-            Check::fail(
-                CheckName::Memory,
-                format!(
-                    "Schema {} is not current; required {}, pending {}. Run rivethub-migrate explicitly.{extra}",
-                    status.current, status.required, status.pending
-                ),
-            )
         }
         Err(error) => Check::fail(CheckName::Memory, error),
     }
@@ -387,6 +400,17 @@ async fn foreign_note(config: &Config) -> Result<Option<String>, Error> {
             .join("; ");
         Ok(Some(format!("Foreign schema: {body}.")))
     }
+}
+
+async fn serving_login_refusal(config: &Config, env: &Environment) -> Option<String> {
+    if config.sqlite_selected() {
+        return None;
+    }
+    let url = config.memory_postgres_url(env)?;
+    memory_postgres::PostgresMemory::check_serving_url(&url)
+        .await
+        .err()
+        .map(|refused| refused.to_string())
 }
 
 async fn schema_status(config: &Config, env: &Environment) -> Result<migrate::Status, Error> {

@@ -45,9 +45,17 @@ pub enum Error {
     #[error("this database has no RivetHub migration history — run rh db migrate once to adopt it")]
     NotAdopted,
     #[error(
-        "the memory database login {login} is a superuser or bypasses row-level security, so it would show every person's rows to everyone; serve memory with an ordinary login (docs/OPERATIONS.md) and keep this one for rh db migrate and administration"
+        "the memory database login {login} is a superuser or bypasses row-level security, so it would show every person's rows to everyone; serve memory with a login that does not own the tables and is a member of rh_gateway, and keep this one for rh db migrate and administration (README: Postgres logins on a shared hub)"
     )]
     BypassingLogin { login: String },
+    #[error(
+        "the memory database login {login} owns the memory schema or its tables, so it could rewrite their row-level security; create a serving login that does not own them, grant it rh_gateway and rh_maintenance, point the gateway and workers at it, and keep the owner for rh db migrate (README: Postgres logins on a shared hub)"
+    )]
+    OwningLogin { login: String },
+    #[error(
+        "the memory database login {login} is neither pinned to a person nor a member of rh_gateway, so the database would ignore the person it serves and show it nothing; grant rh_gateway to it"
+    )]
+    UntrustedLogin { login: String },
     #[error("the graphile_worker schema is absent on this database")]
     QueueAbsent,
     #[error("Postgres dump line {line}: {detail}")]
@@ -125,7 +133,9 @@ impl From<Error> for MemoryStoreError {
                 Self::Unavailable(Box::new(Error::SchemaBehind { found, required }))
             }
             Error::NotAdopted => Self::Unavailable(Box::new(Error::NotAdopted)),
-            error @ Error::BypassingLogin { .. } => Self::Unavailable(Box::new(error)),
+            error @ (Error::BypassingLogin { .. }
+            | Error::OwningLogin { .. }
+            | Error::UntrustedLogin { .. }) => Self::Unavailable(Box::new(error)),
             Error::QueueAbsent => Self::Unavailable(Box::new(Error::QueueAbsent)),
             Error::Cursor(_)
             | Error::MissingChannel
@@ -205,7 +215,9 @@ impl From<Error> for JobQueueError {
                 Self::Unavailable(Box::new(Error::SchemaBehind { found, required }))
             }
             Error::NotAdopted => Self::Unavailable(Box::new(Error::NotAdopted)),
-            error @ Error::BypassingLogin { .. } => Self::Unavailable(Box::new(error)),
+            error @ (Error::BypassingLogin { .. }
+            | Error::OwningLogin { .. }
+            | Error::UntrustedLogin { .. }) => Self::Unavailable(Box::new(error)),
             Error::QueueAbsent => Self::Unavailable(Box::new(Error::QueueAbsent)),
             Error::Cursor(_)
             | Error::MissingChannel

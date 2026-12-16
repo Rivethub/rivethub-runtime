@@ -66,6 +66,10 @@ async fn sqlite_doctor_checks_current_and_behind_without_migrating() {
     let (exit, report) = doctor(&env).await;
     assert_eq!(exit, Exit::Failure);
     assert_eq!(memory(&report).status, CheckStatus::Fail);
+    assert!(
+        memory(&report).message.contains("Schema 0 is not current"),
+        "{report:?}"
+    );
     assert_eq!(
         memory(&report).message,
         format!(
@@ -127,6 +131,10 @@ async fn postgres_doctor_checks_current_and_behind_without_migrating() {
     let (exit, report) = doctor(&env).await;
     assert_eq!(exit, Exit::Failure);
     assert_eq!(memory(&report).status, CheckStatus::Fail);
+    assert!(
+        memory(&report).message.contains("Schema 0 is not current"),
+        "{report:?}"
+    );
     assert_eq!(
         migrate::postgres_status_pool(&pool)
             .await
@@ -136,6 +144,24 @@ async fn postgres_doctor_checks_current_and_behind_without_migrating() {
     );
     migrate::postgres_pool(&pool).await.expect("test schema");
     let before = migrate::postgres_status_pool(&pool).await.expect("before");
+    let (exit, report) = doctor(&env).await;
+    assert_eq!(exit, Exit::Failure, "the superuser login served");
+    assert!(
+        memory(&report)
+            .message
+            .contains("serve memory with a login"),
+        "{report:?}"
+    );
+    let env = Environment::from_vars([
+        (
+            "HOME".to_owned(),
+            home.path().to_str().expect("home").to_owned(),
+        ),
+        (
+            config::POSTGRES_URL_VARIABLE.to_owned(),
+            db.served_url().await.expect("serving login"),
+        ),
+    ]);
     let (exit, report) = doctor(&env).await;
     assert_eq!(exit, Exit::Ok, "{report:?}");
     assert_eq!(memory(&report).status, CheckStatus::Pass);
@@ -149,17 +175,9 @@ async fn postgres_doctor_checks_current_and_behind_without_migrating() {
 async fn postgres_doctor_fails_when_a_search_operator_lost_its_leakproof_mark() {
     let db = crate::pgdb::TestDb::bare().await.expect("test database");
     let pool = db.pool();
-    let url = pool.connect_options().to_url_lossy().to_string();
     let (home, _) = setup(
         "memory:\n  backend: postgres\n  postgres:\n    connection_string: ${RIVETHUB_PG_URL}\n",
     );
-    let env = Environment::from_vars([
-        (
-            "HOME".to_owned(),
-            home.path().to_str().expect("home").to_owned(),
-        ),
-        (config::POSTGRES_URL_VARIABLE.to_owned(), url),
-    ]);
     migrate::postgres_pool(&pool).await.expect("test schema");
     sqlx::raw_sql(
         "ALTER FUNCTION ts_match_vq(tsvector, tsquery) NOT LEAKPROOF;
@@ -168,6 +186,16 @@ async fn postgres_doctor_fails_when_a_search_operator_lost_its_leakproof_mark() 
     .execute(&pool)
     .await
     .expect("marks dropped");
+    let env = Environment::from_vars([
+        (
+            "HOME".to_owned(),
+            home.path().to_str().expect("home").to_owned(),
+        ),
+        (
+            config::POSTGRES_URL_VARIABLE.to_owned(),
+            db.served_url().await.expect("serving login"),
+        ),
+    ]);
     let (exit, report) = doctor(&env).await;
     assert_eq!(exit, Exit::Failure);
     let check = memory(&report);
@@ -227,9 +255,8 @@ async fn absent_memory_section_uses_the_environment_postgres_url() {
     let db = crate::pgdb::TestDb::migrated()
         .await
         .expect("test database");
-    let pool = db.pool();
     let (home, _) = setup("");
-    let url = pool.connect_options().to_url_lossy().to_string();
+    let url = db.served_url().await.expect("serving login");
     let env = Environment::from_vars([
         ("HOME".as_ref(), home.path().as_os_str()),
         (config::POSTGRES_URL_VARIABLE.as_ref(), url.as_ref()),
