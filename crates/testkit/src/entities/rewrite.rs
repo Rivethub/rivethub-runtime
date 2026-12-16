@@ -5,6 +5,8 @@ use kernel::wiki::entity_pass::{
 };
 use uuid::Uuid;
 
+use wire::session_id::SessionKey;
+
 use super::{EntityScenarioStore, ScenarioResult, at, commit, conversation, history, leaf_at};
 use crate::topics::Outcome;
 
@@ -270,5 +272,117 @@ pub async fn restated_fact(store: &impl EntityScenarioStore) -> Outcome {
         Some("compute")
     );
     lease.release().await?;
+    Ok(())
+}
+
+const OUTSIDE_SESSION_CASES: [(&str, &str, &str); 4] = [
+    (
+        "11111111-2222-3333-4444-555555555555",
+        "claude-code",
+        "claude-code:11111111-2222-3333-4444-555555555555",
+    ),
+    (
+        "grok.com:12303720-695e-4c4f-9a0b-6c2d1d1f0a11",
+        "web",
+        "grok.com:12303720-695e-4c4f-9a0b-6c2d1d1f0a11",
+    ),
+    (
+        "grokbot-run-sand-subagent-4",
+        "web",
+        "grokbot-run-sand-subagent-4",
+    ),
+    (
+        "telegram-import-2026-02-15",
+        "web",
+        "telegram-import-2026-02-15",
+    ),
+];
+
+async fn seed_outside_sessions(
+    store: &impl EntityScenarioStore,
+) -> Result<TopicId, Box<dyn std::error::Error>> {
+    let mut entity = None;
+    for (day, (raw_key, channel, expected_key)) in (1..).zip(OUTSIDE_SESSION_CASES) {
+        let conversation =
+            crate::filing::capture(store, raw_key, channel, expected_key, None).await?;
+        let leaf = leaf_at(
+            store,
+            conversation,
+            expected_key,
+            at(&format!("2026-11-{day:02}T00:00:00Z"))?,
+        )
+        .await?;
+        let id = match entity {
+            Some(id) => id,
+            None => commit(store, &leaf, "tinbox", "Hosts", &[], None).await?.id,
+        };
+        entity = Some(id);
+        apply(
+            store,
+            id,
+            &body(
+                &leaf,
+                "GPU host.",
+                &[("seen in", expected_key)],
+                expected_key,
+            ),
+        )
+        .await?;
+    }
+    Ok(TopicId::from_uuid(entity.ok_or("no entity was committed")?))
+}
+
+pub async fn facts_from_sessions_outside_the_harnesses(
+    store: &impl EntityScenarioStore,
+) -> Outcome {
+    let expected = OUTSIDE_SESSION_CASES.map(|(_, _, key)| key);
+    let id = seed_outside_sessions(store).await?;
+    let claims = store.claims(id).await?;
+    assert!(matches!(
+        claims.first().and_then(|claim| claim.said.session()),
+        Some(SessionKey::Harness(_))
+    ));
+    assert_eq!(
+        claims
+            .iter()
+            .map(|claim| (
+                claim.said.session().map(SessionKey::as_str),
+                claim.value.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        expected.map(|key| (Some(key), key))
+    );
+    let mut linked: Vec<String> = store
+        .session_links()
+        .await?
+        .into_iter()
+        .filter(|link| link.entity == id)
+        .map(|link| link.session.to_string())
+        .collect();
+    linked.sort();
+    assert_eq!(linked, expected);
+    let wanted = expected
+        .iter()
+        .map(|key| key.parse::<SessionKey>())
+        .collect::<Result<Vec<_>, _>>()?;
+    let found = store.fact_sessions(&wanted).await?;
+    assert_eq!(
+        found
+            .iter()
+            .map(|session| (session.session.as_str(), session.title.as_deref()))
+            .collect::<Vec<_>>(),
+        expected.map(|key| (key, Some(key)))
+    );
+    let mut history: Vec<(Option<String>, String)> = store
+        .entity_history(id)
+        .await?
+        .into_iter()
+        .map(|line| (line.session.map(String::from), line.sentence))
+        .collect();
+    history.sort();
+    assert_eq!(
+        history,
+        expected.map(|key| (Some(key.to_owned()), key.to_owned()))
+    );
     Ok(())
 }

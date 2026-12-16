@@ -67,7 +67,7 @@ pub(super) async fn items(gateway: &Gateway, topics: &Topics) -> Result<Vec<Item
             into,
         };
         let mention = SessionMention {
-            id: record.id.clone(),
+            id: record.id.clone().into(),
             title: record.title.clone(),
         };
         items.push(Item {

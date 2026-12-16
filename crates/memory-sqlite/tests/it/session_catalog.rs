@@ -9,6 +9,7 @@ use testkit::session_catalog;
 use testkit::session_imports;
 
 use crate::common::TestResult;
+use crate::common::instant;
 
 fn store() -> TestResult<(TempDir, SqliteStore)> {
     let directory = tempfile::tempdir()?;
@@ -139,6 +140,44 @@ async fn an_import_is_a_finished_record_ended_when_its_origin_ended() -> TestRes
     let (_directory, store) = store()?;
     session_imports::an_import_is_a_finished_record_ended_when_its_origin_ended(&store, &store)
         .await
+}
+
+#[tokio::test]
+async fn captured_rows_are_conversations_opened_in_the_window() -> TestResult {
+    let (directory, store) = store()?;
+    let conn = connection(&directory)?;
+    conn.execute(
+        "INSERT INTO ros_conversations
+            (id, session_key, agent, channel, task_id, created_at, updated_at)
+         VALUES
+            ('00000000-0000-4000-8000-0000000000c1', 'claude-code:one', 'claude', 'cli', NULL,
+             '2026-09-21T12:00:00.000Z', '2026-09-21T12:00:00.000Z'),
+            ('00000000-0000-4000-8000-0000000000c2', 'claude-code:one', 'other', 'cli', NULL,
+             '2026-09-21T18:00:00.000Z', '2026-09-21T18:00:00.000Z'),
+            ('00000000-0000-4000-8000-0000000000c3', 'claude-code:two', 'claude', 'cli', NULL,
+             '2026-09-20T12:00:00.000Z', '2026-09-20T12:00:00.000Z'),
+            ('00000000-0000-4000-8000-0000000000c4', 'claude-code:task', 'claude', 'task',
+             '00000000-0000-4000-8000-0000000000c4',
+             '2026-09-21T12:00:00.000Z', '2026-09-21T12:00:00.000Z'),
+            ('00000000-0000-4000-8000-0000000000c5', '', 'claude', 'cli', NULL,
+             '2026-09-21T12:00:00.000Z', '2026-09-21T12:00:00.000Z'),
+            ('00000000-0000-4000-8000-0000000000c6', 'claude-code:old', 'claude', 'cli', NULL,
+             '2026-08-31T12:00:00.000Z', '2026-08-31T12:00:00.000Z')",
+        [],
+    )?;
+    let mut rows = store
+        .captured(
+            instant("2026-09-01T00:00:00Z")?,
+            instant("2026-10-01T00:00:00Z")?,
+        )
+        .await?;
+    rows.sort();
+    let keys: Vec<&str> = rows.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(
+        keys,
+        ["claude-code:one", "claude-code:one", "claude-code:two"]
+    );
+    Ok(())
 }
 
 #[tokio::test]

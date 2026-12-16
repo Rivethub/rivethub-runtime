@@ -1498,7 +1498,7 @@ async fn a_fact_claim_shows_only_with_its_entity_and_its_session(pool: PgPool) -
     }
     let writer = |session: &str| -> Result<Said, Box<dyn std::error::Error>> {
         Ok(Said::Writer {
-            session: SessionId::try_from(session.to_owned())?,
+            session: SessionKey::try_from(session.to_owned())?,
             summary: *summaries
                 .get(session)
                 .ok_or("missing summary for session")?,

@@ -1,3 +1,4 @@
+use ::values::SessionKey;
 use std::collections::BTreeMap;
 
 use super::Change;
@@ -59,9 +60,10 @@ pub fn changes(records: Vec<ChangeRecord>, window: &ChangeWindow) -> Vec<Change>
 pub fn fact_change(subject: Subject, event: &FactEvent) -> Change {
     let (kind, text) = fact_text(event);
     let (actor, source) = match &event.change {
-        FactChange::Became { session, .. } | FactChange::Disputed { session, .. } => {
-            (said_by(session.is_some()), session.clone())
-        }
+        FactChange::Became { session, .. } | FactChange::Disputed { session, .. } => (
+            said_by(session.is_some()),
+            session.as_ref().and_then(SessionKey::session).cloned(),
+        ),
         FactChange::Pinned { .. } => (ChangeActor::You, None),
     };
     Change {

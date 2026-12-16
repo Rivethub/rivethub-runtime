@@ -28,18 +28,22 @@ use crate::facts::ClaimRow;
 
 const IN_WINDOW: &str = "($1::timestamptz IS NULL OR AT >= $1) AND AT < $2";
 
-const CLAIMS_SQL: &str = "SELECT (SELECT g.id FROM rh_entity_facts g
-                   WHERE g.topic_id = f.topic_id AND g.key = f.key
-                   ORDER BY g.created_at, g.id LIMIT 1) AS fact,
-            f.key, c.value, c.actor, c.pinned, c.session_id, c.summary_id, c.evidence,
+const CLAIMS_SQL: &str = "WITH touched AS MATERIALIZED (
+         SELECT DISTINCT w.topic_id, w.key
+           FROM rh_entity_fact_claims n JOIN rh_entity_facts w ON w.id = n.fact_id
+          WHERE WINDOW
+     ), named AS MATERIALIZED (
+         SELECT f.id, f.key, f.topic_id,
+                first_value(f.id) OVER (PARTITION BY f.topic_id, f.key
+                                        ORDER BY f.created_at, f.id) AS fact
+           FROM touched k JOIN rh_entity_facts f ON f.topic_id = k.topic_id AND f.key = k.key
+     )
+     SELECT f.fact, f.key, c.value, c.actor, c.pinned, c.session_id, c.summary_id, c.evidence,
             c.at, c.recorded_at, c.owner_user_id, c.settled, t.id AS entity, t.name AS title
-       FROM rh_entity_fact_claims c
-       JOIN rh_entity_facts f ON f.id = c.fact_id
+       FROM named f
+       JOIN rh_entity_fact_claims c ON c.fact_id = f.id
        JOIN rh_topics t ON t.id = f.topic_id
       WHERE c.at < $2
-        AND f.topic_id IN (SELECT w.topic_id FROM rh_entity_facts w
-                             JOIN rh_entity_fact_claims n ON n.fact_id = w.id
-                            WHERE WINDOW)
       ORDER BY c.at, c.recorded_at, c.id";
 
 const DECISIONS_SQL: &str = "SELECT t.id, t.name, t.kind, d.text, d.session_id, d.created_at AS at

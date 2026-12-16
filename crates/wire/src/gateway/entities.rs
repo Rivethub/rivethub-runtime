@@ -6,7 +6,7 @@ use crate::gateway::session_catalog::SessionSummaryRow;
 use crate::gateway::session_catalog::SharedWith;
 use crate::gateway::session_catalog::TopicPath;
 use crate::memory::Provenance;
-use crate::session_id::SessionId;
+use crate::session_id::SessionKey;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -20,7 +20,7 @@ pub struct EntityTypeInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMention {
-    pub id: SessionId,
+    pub id: SessionKey,
     pub title: String,
 }
 

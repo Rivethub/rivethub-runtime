@@ -335,7 +335,7 @@ impl DaySessions {
             .into_iter()
             .filter_map(|(key, seen)| match key {
                 SessionKey::Harness(session) => Some((session, seen.shared_with)),
-                SessionKey::Import(_) => None,
+                SessionKey::Import(_) | SessionKey::Source(_) => None,
             })
             .collect();
         Ok(Self {
@@ -395,10 +395,12 @@ async fn digest(
         .date();
     let date = params.date.unwrap_or(today);
     let (start, end) = bounds(date)?;
-    let from = month_start(date)?.min(lookback_start(start));
+    let month_from = month_start(date)?;
+    let month_to = month_end(date)?;
+    let from = month_from.min(lookback_start(start));
     let all = gateway
         .changes()?
-        .changes(&ChangeWindow::between(from, month_end(date)?.max(end)))
+        .changes(&ChangeWindow::between(from, month_to.max(end)))
         .await?;
     let before_end: Vec<Change> = all
         .iter()
@@ -435,19 +437,41 @@ async fn digest(
         needs_you: needs_you(queue),
         review_count,
         entries,
-        activity_by_day: kernel::changes::activity(&all, date, &config::host_zone())
-            .into_iter()
-            .map(|entry| today::ActivityDay {
-                date: entry.date,
-                level: entry.level,
-            })
-            .collect(),
+        activity_by_day: kernel::changes::levels(
+            &captured_counts(&gateway, month_from, month_to).await?,
+            date,
+        )
+        .into_iter()
+        .map(|entry| today::ActivityDay {
+            date: entry.date,
+            level: entry.level,
+        })
+        .collect(),
         recently_updated: kernel::changes::recently_updated(&before_end)
             .iter()
             .map(|subject| titles.subject(subject))
             .collect(),
         freshness: entities::Freshness::Live,
     }))
+}
+
+async fn captured_counts(
+    gateway: &Gateway,
+    start: Timestamp,
+    end: Timestamp,
+) -> Result<BTreeMap<Date, usize>, ApiError> {
+    let Some(catalog) = gateway.session_catalog() else {
+        return Ok(BTreeMap::new());
+    };
+    let mut seen = BTreeSet::new();
+    let mut counts = BTreeMap::new();
+    for (key, at) in catalog.captured(start, end).await? {
+        let day = at.to_zoned_datetime(config::host_zone()).date();
+        if seen.insert((day, key)) {
+            *counts.entry(day).or_default() += 1;
+        }
+    }
+    Ok(counts)
 }
 
 fn needs_you(mut queue: Vec<ReviewItem>) -> Vec<ReviewItem> {

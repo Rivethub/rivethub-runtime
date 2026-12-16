@@ -8,6 +8,7 @@ paths = [
   ".github/release.yml",
   ".github/scripts/sign-release.mjs",
   ".github/scripts/sign-release.test.mjs",
+  ".github/social-preview.png",
   ".gitignore",
   "Cargo.lock",
   "contract/accepted.schema.json",

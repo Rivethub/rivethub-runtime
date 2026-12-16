@@ -24,7 +24,7 @@ use wire::gateway::entities::EntityArticle;
 use wire::gateway::entities::EntitySummary;
 use wire::gateway::entities::EntityTypeInfo;
 use wire::gateway::topics::TopicPage;
-use wire::session_id::SessionId;
+use wire::session_id::SessionKey;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -122,7 +122,7 @@ async fn a_committed_entity_page_is_served_with_its_type_and_history() -> TestRe
         .ok_or("history entry")?;
     assert_eq!(history.text, "Recorded the address.");
     let source = history.source.as_ref().ok_or("history session")?;
-    assert_eq!(source.id, SESSION.parse::<SessionId>()?);
+    assert_eq!(source.id, SESSION.parse::<SessionKey>()?);
     assert!(
         article
             .timeline

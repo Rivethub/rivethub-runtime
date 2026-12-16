@@ -23,7 +23,7 @@ use wire::gateway::entities::Freshness;
 use wire::gateway::entities::TimelineEntry;
 use wire::gateway::session_catalog::SessionMemoryState;
 use wire::gateway::session_catalog::SessionSummaryRow;
-use wire::session_id::{SessionId, SessionKey};
+use wire::session_id::SessionKey;
 
 use super::Filed;
 use super::Known;
@@ -123,12 +123,12 @@ pub(super) async fn build(
 }
 
 pub(super) async fn titles(gateway: &Gateway, states: &[FactState]) -> Result<Titles, ApiError> {
-    let sessions: BTreeSet<SessionId> = states
+    let sessions: BTreeSet<SessionKey> = states
         .iter()
         .flat_map(|state| state.sources.iter().chain(&state.candidates))
         .map(|support| support.session.clone())
         .collect();
-    let sessions: Vec<SessionId> = sessions.into_iter().collect();
+    let sessions: Vec<SessionKey> = sessions.into_iter().collect();
     let found = gateway
         .facts()?
         .fact_sessions(&sessions)
@@ -137,8 +137,8 @@ pub(super) async fn titles(gateway: &Gateway, states: &[FactState]) -> Result<Ti
     Ok(Titles::of(&found))
 }
 
-fn sessions_of(claims: &[Claim]) -> Vec<SessionId> {
-    let sessions: BTreeSet<SessionId> = claims
+fn sessions_of(claims: &[Claim]) -> Vec<SessionKey> {
+    let sessions: BTreeSet<SessionKey> = claims
         .iter()
         .filter_map(|claim| claim.said.session().cloned())
         .collect();
@@ -201,14 +201,13 @@ async fn rows(
     viewer: &Viewer,
     found: Vec<FactSession>,
 ) -> Result<Vec<SessionSummaryRow>, ApiError> {
-    let keys: Vec<SessionId> = found
+    let keys: Vec<SessionKey> = found
         .iter()
         .map(|session| session.session.clone())
         .collect();
-    let wanted: Vec<SessionKey> = keys.iter().map(SessionKey::from).collect();
     let visibility = gateway
         .tenancy_store()?
-        .session_visibility(viewer, &wanted)
+        .session_visibility(viewer, &keys)
         .await
         .map_err(super::super::topics::visibility_error)?;
     let kept: BTreeMap<String, Timestamp> = match gateway.session_deletion() {
@@ -230,7 +229,7 @@ async fn rows(
             title: session
                 .title
                 .unwrap_or_else(|| session.session.as_str().to_owned()),
-            harness: Some(session.session.harness()),
+            harness: session.session.harness(),
             origin: None,
             started_at: session.started_at,
             ended_at: None,
@@ -238,15 +237,13 @@ async fn rows(
             topic: None,
             parent_id: None,
             child_count: None,
-            visibility: crate::tenancy::shared_with(effective(
-                visibility.get(&SessionKey::from(&session.session)),
-            )),
+            visibility: crate::tenancy::shared_with(effective(visibility.get(&session.session))),
             kept: kept.contains_key(session.session.as_str()),
             trashed: false,
             memory_state: SessionMemoryState::Summarized,
             gist: None,
             conversation_id: None,
-            id: session.session.into(),
+            id: session.session,
         })
         .collect();
     rows.sort_by_key(|row| std::cmp::Reverse(row.started_at));

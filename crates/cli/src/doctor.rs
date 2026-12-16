@@ -314,36 +314,64 @@ fn disk_check(bytes: u64) -> Check {
     }
 }
 
+const PERSON_ROLES: i64 = 53;
+
 async fn schema_check(config: &Config, env: &Environment) -> Check {
     let foreign = match foreign_note(config).await {
         Ok(note) => note,
         Err(error) => return Check::fail(CheckName::Memory, error),
     };
     match schema_status(config, env).await {
-        Ok(status) if status.current == status.required && status.pending == 0 => {
-            match duplicate_note(config, env).await {
-                Ok(parked) => current_memory(status.current, foreign.as_deref(), parked.as_deref()),
-                Err(error) => Check::warn(
+        Ok(status) => {
+            if status.current >= PERSON_ROLES
+                && let Some(refused) = serving_login_refusal(config, env).await
+            {
+                return Check::fail(CheckName::Memory, refused);
+            }
+            if status.current == status.required && status.pending == 0 {
+                match leaky_operators(config, env).await {
+                    Ok(leaky) if leaky.is_empty() => {}
+                    Ok(leaky) => {
+                        return Check::fail(
+                            CheckName::Memory,
+                            leaky_sentence(status.current, &leaky),
+                        );
+                    }
+                    Err(error) => {
+                        return Check::warn(
+                            CheckName::Memory,
+                            format!(
+                                "Schema {} is current. Search operators could not be checked: {error}",
+                                status.current
+                            ),
+                        );
+                    }
+                }
+                match duplicate_note(config, env).await {
+                    Ok(parked) => {
+                        current_memory(status.current, foreign.as_deref(), parked.as_deref())
+                    }
+                    Err(error) => Check::warn(
+                        CheckName::Memory,
+                        format!(
+                            "Schema {} is current. Duplicate checks could not be counted: {error}",
+                            status.current
+                        ),
+                    ),
+                }
+            } else {
+                let extra = match &foreign {
+                    Some(note) => format!(" {note}"),
+                    None => String::new(),
+                };
+                Check::fail(
                     CheckName::Memory,
                     format!(
-                        "Schema {} is current. Duplicate checks could not be counted: {error}",
-                        status.current
+                        "Schema {} is not current; required {}, pending {}. Run rivethub-migrate explicitly.{extra}",
+                        status.current, status.required, status.pending
                     ),
-                ),
+                )
             }
-        }
-        Ok(status) => {
-            let extra = match &foreign {
-                Some(note) => format!(" {note}"),
-                None => String::new(),
-            };
-            Check::fail(
-                CheckName::Memory,
-                format!(
-                    "Schema {} is not current; required {}, pending {}. Run rivethub-migrate explicitly.{extra}",
-                    status.current, status.required, status.pending
-                ),
-            )
         }
         Err(error) => Check::fail(CheckName::Memory, error),
     }
@@ -372,6 +400,17 @@ async fn foreign_note(config: &Config) -> Result<Option<String>, Error> {
             .join("; ");
         Ok(Some(format!("Foreign schema: {body}.")))
     }
+}
+
+async fn serving_login_refusal(config: &Config, env: &Environment) -> Option<String> {
+    if config.sqlite_selected() {
+        return None;
+    }
+    let url = config.memory_postgres_url(env)?;
+    memory_postgres::PostgresMemory::check_serving_url(&url)
+        .await
+        .err()
+        .map(|refused| refused.to_string())
 }
 
 async fn schema_status(config: &Config, env: &Environment) -> Result<migrate::Status, Error> {
@@ -404,6 +443,40 @@ fn current_memory(current: i64, foreign: Option<&str>, parked: Option<&str>) -> 
     } else {
         Check::pass(CheckName::Memory, message)
     }
+}
+
+async fn leaky_operators(config: &Config, env: &Environment) -> Result<Vec<String>, sqlx::Error> {
+    if config.sqlite_selected() {
+        return Ok(Vec::new());
+    }
+    let Some(url) = config.memory_postgres_url(env) else {
+        return Ok(Vec::new());
+    };
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .connect(&url)
+        .await?;
+    let leaky = sqlx::query_scalar(
+        "SELECT p.oid::regprocedure::text FROM pg_proc p
+          WHERE p.oid IN ('ts_match_vq(tsvector,tsquery)'::regprocedure, 'textlike(text,text)'::regprocedure,
+                          'texticlike(text,text)'::regprocedure, 'textregexeq(text,text)'::regprocedure,
+                          'texticregexeq(text,text)'::regprocedure,
+                          'jsonb_object_field_text(jsonb,text)'::regprocedure)
+            AND NOT p.proleakproof
+          ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await;
+    pool.close().await;
+    leaky
+}
+
+fn leaky_sentence(current: i64, leaky: &[String]) -> String {
+    format!(
+        "Schema {current} is current, but search and capture read whole tables instead of their indexes: row-level security uses those indexes only when these operators are LEAKPROOF: {}. A superuser marks each one once per database with ALTER FUNCTION <operator> LEAKPROOF. A dump and restore into a new database drops the marks.",
+        leaky.join(", ")
+    )
 }
 
 async fn duplicate_note(config: &Config, env: &Environment) -> Result<Option<String>, sqlx::Error> {

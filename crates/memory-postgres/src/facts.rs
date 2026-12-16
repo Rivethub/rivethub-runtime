@@ -14,7 +14,7 @@ use kernel::facts::FactValue;
 use kernel::facts::NewClaim;
 use kernel::facts::Said;
 use kernel::facts::SessionLink;
-use kernel::filing::conversation_keys;
+use kernel::filing::stored_keys;
 use kernel::memory::Provenance;
 use kernel::owner::Owner;
 use kernel::topics::TopicId;
@@ -23,7 +23,7 @@ use sqlx::types::Json;
 use uuid::Uuid;
 use wire::JsonObject;
 use wire::capture::IMPORTED_SESSION_PREFIX;
-use wire::session_id::SessionId;
+use wire::session_id::SessionKey;
 
 use crate::PostgresMemory;
 use crate::error::Error;
@@ -58,6 +58,7 @@ const SESSION_SQL: &str = "WITH conv AS (
 
 const HISTORY_SQL: &str = "SELECT h.sentence,
             coalesce(s.latest_at, (h.session_on::timestamp AT TIME ZONE 'UTC')) AS at,
+            c.channel,
             c.session_key
        FROM rh_entity_history h
        LEFT JOIN rh_summaries s ON s.id = h.summary_id
@@ -109,6 +110,7 @@ struct HistoryRow {
     sentence: String,
     #[sqlx(try_from = "jiff_sqlx::Timestamp")]
     at: Timestamp,
+    channel: Option<String>,
     session_key: Option<String>,
 }
 
@@ -145,7 +147,8 @@ fn said(row: &ClaimRow) -> Result<Said, FactError> {
             pinned: row.pinned,
         }),
         ("wiki-writer", Some(session), Some(summary)) => Ok(Said::Writer {
-            session: SessionId::from_str(session).map_err(|error| stored("fact session", error))?,
+            session: SessionKey::from_str(session)
+                .map_err(|error| stored("fact session", error))?,
             summary,
             evidence: row.evidence.as_deref().and_then(Evidence::quote),
             settled: row.settled,
@@ -181,6 +184,29 @@ const TOPIC_CLAIMS_SQL: &str = "SELECT f.topic_id,
        JOIN rh_entity_facts f ON f.id = c.fact_id
       WHERE f.topic_id = ANY($1)
       ORDER BY f.topic_id, c.at, c.recorded_at, c.id";
+
+const REVIEW_CLAIMS_SQL: &str = "WITH named AS MATERIALIZED (
+         SELECT f.id, f.key, f.topic_id,
+                first_value(f.id) OVER (PARTITION BY f.topic_id, f.key
+                                        ORDER BY f.created_at, f.id) AS fact
+           FROM rh_entity_facts f
+     ), ranked AS MATERIALIZED (
+         SELECT n.fact, c.value, c.at, c.settled, c.session_id,
+                max(c.at) OVER (PARTITION BY n.fact) AS newest,
+                bool_or(c.pinned) OVER (PARTITION BY n.fact) AS held
+           FROM rh_entity_fact_claims c JOIN named n ON n.id = c.fact_id
+     ), open AS MATERIALIZED (
+         SELECT fact FROM ranked GROUP BY fact
+         HAVING count(DISTINCT value)
+                    FILTER (WHERE held OR at > newest - make_interval(secs => $1)) > 1
+             OR bool_or(at = newest AND NOT settled AND session_id IS NOT NULL)
+     )
+     SELECT n.topic_id, n.fact, n.key, c.value, c.actor, c.pinned, c.session_id, c.summary_id,
+            c.evidence, c.at, c.recorded_at, c.owner_user_id, c.settled
+       FROM open o
+       JOIN named n ON n.fact = o.fact
+       JOIN rh_entity_fact_claims c ON c.fact_id = n.id
+      ORDER BY n.topic_id, c.at, c.recorded_at, c.id";
 
 #[derive(sqlx::FromRow)]
 struct TopicClaimRow {
@@ -318,6 +344,17 @@ impl FactStore for PostgresMemory {
             .collect()
     }
 
+    async fn review_claims(&self) -> Result<Vec<(TopicId, Claim)>, FactError> {
+        sqlx::query_as::<_, TopicClaimRow>(REVIEW_CLAIMS_SQL)
+            .bind(kernel::facts::CONFLICT_WINDOW.as_secs_f64())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed("review claims"))?
+            .iter()
+            .map(|row| claim(&row.claim).map(|stored| (TopicId::from_uuid(row.topic_id), stored)))
+            .collect()
+    }
+
     async fn session_links(&self) -> Result<Vec<SessionLink>, FactError> {
         sqlx::query_as::<_, (Uuid, String)>(LINKS_SQL)
             .fetch_all(&self.pool)
@@ -327,18 +364,18 @@ impl FactStore for PostgresMemory {
             .map(|(entity, session)| {
                 Ok(SessionLink {
                     entity: TopicId::from_uuid(entity),
-                    session: SessionId::from_str(&session)
+                    session: SessionKey::from_str(&session)
                         .map_err(|error| stored("fact session", error))?,
                 })
             })
             .collect()
     }
 
-    async fn fact_sessions(&self, sessions: &[SessionId]) -> Result<Vec<FactSession>, FactError> {
+    async fn fact_sessions(&self, sessions: &[SessionKey]) -> Result<Vec<FactSession>, FactError> {
         let mut found = Vec::new();
         for session in sessions {
             let row = sqlx::query_as::<_, SessionRow>(SESSION_SQL)
-                .bind(conversation_keys(session))
+                .bind(stored_keys(session.as_str()))
                 .bind(IMPORTED_SESSION_PREFIX)
                 .fetch_one(&self.pool)
                 .await
@@ -371,9 +408,13 @@ impl FactStore for PostgresMemory {
 
 fn history_line(row: HistoryRow) -> Result<EntityHistory, FactError> {
     let session = match row.session_key.filter(|key| !key.is_empty()) {
-        Some(key) => Some(
-            SessionId::from_str(&key).map_err(|error| stored("entity history session", error))?,
-        ),
+        Some(key) => {
+            let key = kernel::filing::session_key(row.channel.as_deref(), &key);
+            Some(
+                SessionKey::from_str(&key)
+                    .map_err(|error| stored("entity history session", error))?,
+            )
+        }
         None => None,
     };
     Ok(EntityHistory {

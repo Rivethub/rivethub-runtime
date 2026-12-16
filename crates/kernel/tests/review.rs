@@ -54,7 +54,7 @@ impl Key {
         self.claim(
             value,
             Said::Writer {
-                session: session(from),
+                session: session(from).into(),
                 summary: Uuid::new_v4(),
                 evidence: Evidence::quote(&format!("we moved it to {value} today")),
                 settled: false,

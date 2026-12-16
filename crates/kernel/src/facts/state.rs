@@ -2,7 +2,7 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use std::collections::BTreeMap;
 
-use ::values::SessionId;
+use ::values::SessionKey;
 
 use super::Claim;
 use super::FactId;
@@ -16,7 +16,7 @@ pub const CONFLICT_WINDOW: SignedDuration = SignedDuration::from_hours(24);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Support {
-    pub session: SessionId,
+    pub session: SessionKey,
     pub at: Timestamp,
     pub value: FactValue,
 }
@@ -43,14 +43,14 @@ pub struct FactState {
 pub enum FactChange {
     Became {
         value: FactValue,
-        session: Option<SessionId>,
+        session: Option<SessionKey>,
     },
     Pinned {
         value: FactValue,
     },
     Disputed {
         values: Vec<FactValue>,
-        session: Option<SessionId>,
+        session: Option<SessionKey>,
     },
 }
 
@@ -90,7 +90,7 @@ pub fn timeline(claims: &[Claim], as_of: Option<Timestamp>) -> Vec<FactEvent> {
 
 #[must_use]
 pub fn connected(entity: TopicId, links: &[SessionLink]) -> Vec<(TopicId, usize)> {
-    let own: Vec<&SessionId> = links
+    let own: Vec<&SessionKey> = links
         .iter()
         .filter(|link| link.entity == entity)
         .map(|link| &link.session)

@@ -85,7 +85,7 @@ impl History {
         };
         let session = match key {
             SessionKey::Harness(session) => session,
-            SessionKey::Import(_) => return Err(received()),
+            SessionKey::Import(_) | SessionKey::Source(_) => return Err(received()),
         };
         Ok(Resolved {
             redirected_to: decoded.redirected_to(&session),

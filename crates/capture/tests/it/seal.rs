@@ -272,6 +272,7 @@ fn a_server_has_one_spelling() -> TestResult {
     Ok(())
 }
 
+#[expect(deprecated)]
 fn recipient(key: &ShareKey) -> Result<age::x25519::Recipient, &'static str> {
     Ok(format!("AGE-SECRET-KEY-1{}", key.reveal().to_uppercase())
         .parse::<age::x25519::Identity>()?

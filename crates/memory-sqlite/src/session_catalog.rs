@@ -1,6 +1,7 @@
 use std::str::FromStr as _;
 
 use async_trait::async_trait;
+use jiff::Timestamp;
 use kernel::filing::session_key;
 use kernel::filing::stored_keys;
 use kernel::memory::ImportOrigin;
@@ -221,7 +222,7 @@ impl Row {
         let updated = time::stored(&self.updated, "ros_conversations.updated_at")?;
         let origin = match id {
             SessionKey::Import(_) => Some(import_origin(self.import_settings.as_deref())?),
-            SessionKey::Harness(_) => None,
+            SessionKey::Harness(_) | SessionKey::Source(_) => None,
         };
         Ok(SessionRecord {
             owner: None,
@@ -372,6 +373,35 @@ fn page(conn: &Connection, query: &SessionQuery) -> Result<SessionPage, SqliteEr
     Ok(SessionPage { items, next })
 }
 
+fn captured_in(
+    conn: &Connection,
+    start: &str,
+    end: &str,
+) -> Result<Vec<(String, Timestamp)>, SqliteError> {
+    let mut statement = conn
+        .prepare(
+            "SELECT c.session_key, c.created_at
+               FROM ros_conversations c
+              WHERE c.task_id IS NULL
+                AND c.session_key <> ''
+                AND julianday(c.created_at) >= julianday(?1)
+                AND julianday(c.created_at) < julianday(?2)",
+        )
+        .map_err(SqliteError::query("captured sessions"))?;
+    let rows = statement
+        .query_map(rusqlite::params![start, end], |row| {
+            let key: String = row.get(0)?;
+            let at: String = row.get(1)?;
+            Ok((key, at))
+        })
+        .map_err(SqliteError::query("captured sessions"))?;
+    rows.map(|row| {
+        let (key, at) = row.map_err(SqliteError::query("captured sessions"))?;
+        Ok((key, time::stored(&at, "created_at")?))
+    })
+    .collect()
+}
+
 #[async_trait]
 impl SessionCatalog for SqliteStore {
     async fn list(&self, query: &SessionQuery) -> Result<SessionPage, MemoryStoreError> {
@@ -446,5 +476,17 @@ impl SessionCatalog for SqliteStore {
         query: &kernel::memory::MessagesQuery,
     ) -> Result<kernel::memory::SessionMessages, MemoryStoreError> {
         Ok(self.session_messages(key, query).await?)
+    }
+
+    async fn captured(
+        &self,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> Result<Vec<(String, Timestamp)>, MemoryStoreError> {
+        let start = time::stamp(start);
+        let end = time::stamp(end);
+        self.with_conn(move |conn| captured_in(conn, &start, &end))
+            .await
+            .map_err(Into::into)
     }
 }

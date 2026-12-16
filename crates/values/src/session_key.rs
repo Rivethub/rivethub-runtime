@@ -15,6 +15,9 @@ const IMPORT_DIGEST_LEN: usize = 64;
 #[serde(try_from = "String", into = "String")]
 pub struct ImportKey(String);
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, schemars::JsonSchema)]
+pub struct SourceKey(String);
+
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -22,6 +25,7 @@ pub struct ImportKey(String);
 pub enum SessionKey {
     Harness(SessionId),
     Import(ImportKey),
+    Source(SourceKey),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -32,6 +36,8 @@ pub enum SessionKeyError {
     Import(String),
     #[error(transparent)]
     Harness(#[from] SessionIdError),
+    #[error("a session key is empty")]
+    Empty,
 }
 
 impl ImportKey {
@@ -80,12 +86,32 @@ impl From<ImportKey> for String {
     }
 }
 
+impl SourceKey {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Display for SourceKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<SourceKey> for String {
+    fn from(value: SourceKey) -> Self {
+        value.0
+    }
+}
+
 impl SessionKey {
     #[must_use]
     pub fn as_str(&self) -> &str {
         match self {
             Self::Harness(session) => session.as_str(),
             Self::Import(key) => key.as_str(),
+            Self::Source(key) => key.as_str(),
         }
     }
 
@@ -93,7 +119,7 @@ impl SessionKey {
     pub fn session(&self) -> Option<&SessionId> {
         match self {
             Self::Harness(session) => Some(session),
-            Self::Import(_) => None,
+            Self::Import(_) | Self::Source(_) => None,
         }
     }
 
@@ -113,10 +139,18 @@ impl FromStr for SessionKey {
     type Err = SessionKeyError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value.is_empty() {
+            return Err(SessionKeyError::Empty);
+        }
         if value.starts_with(IMPORTED_SESSION_PREFIX) {
-            ImportKey::from_str(value).map(Self::Import)
-        } else {
-            Ok(Self::Harness(SessionId::from_str(value)?))
+            return ImportKey::from_str(value).map(Self::Import);
+        }
+        match SessionId::from_str(value) {
+            Ok(session) => Ok(Self::Harness(session)),
+            Err(SessionIdError::MissingPrefix | SessionIdError::UnknownHarness(_)) => {
+                Ok(Self::Source(SourceKey(value.to_owned())))
+            }
+            Err(error) => Err(error.into()),
         }
     }
 }
@@ -152,6 +186,7 @@ impl From<SessionKey> for String {
         match value {
             SessionKey::Harness(session) => session.into(),
             SessionKey::Import(key) => key.into(),
+            SessionKey::Source(key) => key.into(),
         }
     }
 }
@@ -200,8 +235,30 @@ mod tests {
         );
         assert_eq!(key.harness(), Some(HarnessId::ClaudeCode));
         assert!(matches!(
-            "nothing".parse::<SessionKey>(),
-            Err(SessionKeyError::Harness(_))
+            "claude-code:".parse::<SessionKey>(),
+            Err(SessionKeyError::Harness(SessionIdError::EmptyNative))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_key_from_a_source_that_is_not_a_harness_is_a_source_key() -> Result<(), SessionKeyError> {
+        for text in [
+            "grok.com:12303720-695e-4c4f-9a0b-6c2d1d1f0a11",
+            "grokbot-run-sand-subagent-4",
+            "telegram-import-2026-02-15",
+            "task:6f1c2d3e-0000-4000-8000-000000000001",
+        ] {
+            let key = text.parse::<SessionKey>()?;
+            assert!(matches!(key, SessionKey::Source(_)), "{text}");
+            assert_eq!(key.as_str(), text);
+            assert_eq!(key.harness(), None);
+            assert_eq!(String::from(key), text);
+        }
+        assert_eq!("".parse::<SessionKey>(), Err(SessionKeyError::Empty));
+        assert!(matches!(
+            " grokbot-run-1".parse::<SessionKey>(),
+            Err(SessionKeyError::Harness(SessionIdError::Whitespace))
         ));
         Ok(())
     }
@@ -212,6 +269,8 @@ mod tests {
         let key: SessionKey = serde_json::from_str(&text)?;
         assert_eq!(serde_json::to_string(&key)?, text);
         assert!(serde_json::from_str::<SessionKey>("\"import:short\"").is_err());
+        let source: SessionKey = serde_json::from_str("\"grok.com:abc\"")?;
+        assert_eq!(serde_json::to_string(&source)?, "\"grok.com:abc\"");
         Ok(())
     }
 }

@@ -123,6 +123,10 @@ fn records() -> Vec<ChangeRecord> {
 }
 
 fn app(digests: Arc<Digests>) -> axum::Router {
+    hub(records(), digests)
+}
+
+fn hub(changes: Vec<ChangeRecord>, digests: Arc<Digests>) -> axum::Router {
     let catalog = FakeSessionCatalog::new(Arc::new(FakeSessionDeletion::default()))
         .with_record(record(
             SESSION,
@@ -136,7 +140,7 @@ fn app(digests: Arc<Digests>) -> axum::Router {
         .with_local_owner(crate::common::local_owner())
         .with_tenancy(gateway::tenancy::Tenancy::local(owner))
         .with_session_catalog(Arc::new(catalog))
-        .with_changes(Arc::new(Feed(records())), digests);
+        .with_changes(Arc::new(Feed(changes)), digests);
     Arc::new(gateway).router(false)
 }
 
@@ -211,8 +215,8 @@ async fn today_is_the_days_sessions_with_the_changes_they_caused() {
             .map(|entry| entry.level)
     };
     assert_eq!(level("2026-09-21"), Some(4));
-    assert_eq!(level("2026-09-18"), Some(2));
-    assert_eq!(level("2026-09-20"), Some(0));
+    assert_eq!(level("2026-09-18"), Some(0));
+    assert_eq!(level("2026-09-20"), Some(4));
     assert_eq!(
         digest.recently_updated,
         [
@@ -231,6 +235,26 @@ async fn today_is_the_days_sessions_with_the_changes_they_caused() {
         panic!("a day with changes and no digest queues one: {requested:?}");
     };
     assert_eq!(request.day.to_string(), "2026-09-21");
+}
+
+#[tokio::test]
+async fn a_month_with_sessions_and_no_changes_still_lights_those_days() {
+    let digest = today(hub(Vec::new(), Arc::new(Digests::default())), "2026-09-21").await;
+    let level = |day: &str| {
+        digest
+            .activity_by_day
+            .iter()
+            .find(|entry| entry.date == day.parse::<Date>().unwrap())
+            .map(|entry| entry.level)
+    };
+    assert_ne!(level("2026-09-21"), Some(0));
+    assert_ne!(level("2026-09-20"), Some(0));
+    assert_eq!(level("2026-09-18"), Some(0));
+    assert_eq!(digest.headline, "A quiet day");
+    assert_eq!(
+        digest.summary,
+        "1 session was captured. Nothing new was learned from it yet."
+    );
 }
 
 #[tokio::test]

@@ -14,7 +14,7 @@ use kernel::facts::FactValue;
 use kernel::facts::NewClaim;
 use kernel::facts::Said;
 use kernel::facts::SessionLink;
-use kernel::filing::conversation_keys;
+use kernel::filing::stored_keys;
 use kernel::memory::Provenance;
 use kernel::owner::Owner;
 use kernel::topics::TopicId;
@@ -23,7 +23,7 @@ use rusqlite::OptionalExtension as _;
 use rusqlite::params;
 use uuid::Uuid;
 use wire::capture::IMPORTED_SESSION_PREFIX;
-use wire::session_id::SessionId;
+use wire::session_id::SessionKey;
 
 use crate::SqliteStore;
 use crate::error::SqliteError;
@@ -40,6 +40,25 @@ const CLAIMS_SQL: &str = "SELECT (SELECT g.id FROM rh_entity_facts g
        JOIN rh_entity_facts f ON f.id = c.fact_id
       WHERE f.topic_id = ?1
       ORDER BY c.at, c.recorded_at, c.id";
+
+const REVIEW_CLAIMS_SQL: &str = "WITH named AS (
+         SELECT f.id, f.key, f.topic_id,
+                first_value(f.id) OVER (PARTITION BY f.topic_id, f.key
+                                        ORDER BY f.created_at, f.id) AS fact
+           FROM rh_entity_facts f
+     ), open AS (
+         SELECT n.fact
+           FROM rh_entity_fact_claims c JOIN named n ON n.id = c.fact_id
+          GROUP BY n.fact
+         HAVING count(DISTINCT c.value) > 1
+             OR max(NOT c.settled AND c.session_id IS NOT NULL)
+     )
+     SELECT n.fact, n.key, c.value, c.actor, c.pinned, c.session_id, c.summary_id, c.evidence,
+            c.at, c.recorded_at, c.owner_user_id, c.settled, n.topic_id
+       FROM open o
+       JOIN named n ON n.fact = o.fact
+       JOIN rh_entity_fact_claims c ON c.fact_id = n.id
+      ORDER BY n.topic_id, c.at, c.recorded_at, c.id";
 
 const LINKS_SQL: &str = "SELECT DISTINCT f.topic_id, c.session_id
        FROM rh_entity_fact_claims c
@@ -114,7 +133,7 @@ fn said(row: &ClaimRow) -> Result<Said, FactError> {
             pinned: row.pinned,
         }),
         ("wiki-writer", Some(session), Some(summary)) => Ok(Said::Writer {
-            session: SessionId::from_str(session)
+            session: SessionKey::from_str(session)
                 .map_err(|error| invalid("fact session", error))?,
             summary: Uuid::parse_str(summary).map_err(|error| invalid("fact summary", error))?,
             evidence: row.evidence.as_deref().and_then(Evidence::quote),
@@ -212,8 +231,8 @@ pub(crate) fn insert(conn: &Connection, claim: &NewClaim) -> Result<(), FactErro
     Ok(())
 }
 
-fn session_row(conn: &Connection, session: &SessionId) -> Result<Option<FactSession>, FactError> {
-    let keys = serde_json::to_string(&conversation_keys(session))
+fn session_row(conn: &Connection, session: &SessionKey) -> Result<Option<FactSession>, FactError> {
+    let keys = serde_json::to_string(&stored_keys(session.as_str()))
         .map_err(|error| invalid("session keys", error))?;
     let row: (
         Option<String>,
@@ -321,6 +340,28 @@ impl FactStore for SqliteStore {
             .await
     }
 
+    async fn review_claims(&self) -> Result<Vec<(TopicId, Claim)>, FactError> {
+        self.facts("review claims", move |conn| {
+            let rows = conn
+                .prepare(REVIEW_CLAIMS_SQL)
+                .and_then(|mut statement| {
+                    statement
+                        .query_map([], |row| Ok((row.get::<_, String>(12)?, read_claim(row)?)))?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .map_err(failed("review claims"))?;
+            rows.iter()
+                .map(|(entity, row)| {
+                    Ok((
+                        TopicId::from_str(entity).map_err(|error| invalid("fact entity", error))?,
+                        claim(row)?,
+                    ))
+                })
+                .collect()
+        })
+        .await
+    }
+
     async fn session_links(&self) -> Result<Vec<SessionLink>, FactError> {
         self.facts("fact links", move |conn| {
             let rows = conn
@@ -338,7 +379,7 @@ impl FactStore for SqliteStore {
                     Ok(SessionLink {
                         entity: TopicId::from_str(&entity)
                             .map_err(|error| invalid("fact entity", error))?,
-                        session: SessionId::from_str(&session)
+                        session: SessionKey::from_str(&session)
                             .map_err(|error| invalid("fact session", error))?,
                     })
                 })
@@ -347,7 +388,7 @@ impl FactStore for SqliteStore {
         .await
     }
 
-    async fn fact_sessions(&self, sessions: &[SessionId]) -> Result<Vec<FactSession>, FactError> {
+    async fn fact_sessions(&self, sessions: &[SessionKey]) -> Result<Vec<FactSession>, FactError> {
         let sessions = sessions.to_vec();
         self.facts("fact sessions", move |conn| {
             let mut found = Vec::new();
@@ -378,13 +419,16 @@ pub(crate) fn claims_on(conn: &Connection, entity: &str) -> Result<Vec<Claim>, F
 }
 
 fn history(conn: &Connection, entity: TopicId) -> Result<Vec<EntityHistory>, FactError> {
-    let mut statement = conn.prepare(
-        "SELECT h.sentence, coalesce(s.latest_at, h.session_on || 'T00:00:00Z') AS at, c.session_key
+    let mut statement = conn
+        .prepare(
+            "SELECT h.sentence, coalesce(s.latest_at, h.session_on || 'T00:00:00Z') AS at,
+                rh_session_key(c.channel, c.session_key)
          FROM rh_entity_history h
          LEFT JOIN ros_summaries s ON s.id = h.summary_id
          LEFT JOIN ros_conversations c ON c.id = coalesce(h.conversation_id, s.conversation_id)
          WHERE h.entity_id = ?1 ORDER BY rh_instant(at) DESC, h.summary_id DESC",
-    ).map_err(failed("entity history"))?;
+        )
+        .map_err(failed("entity history"))?;
     let rows = statement
         .query_map([entity.to_string()], |row| {
             Ok((
@@ -402,7 +446,7 @@ fn history(conn: &Connection, entity: TopicId) -> Result<Vec<EntityHistory>, Fac
             session: session
                 .filter(|key| !key.is_empty())
                 .as_deref()
-                .map(SessionId::from_str)
+                .map(SessionKey::from_str)
                 .transpose()
                 .map_err(|error| invalid("entity history session", error))?,
         })

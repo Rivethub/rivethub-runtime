@@ -4,6 +4,7 @@ use kernel::changes::Change;
 use kernel::changes::ChangeActor;
 use kernel::changes::ChangeFeed;
 use kernel::changes::ChangeKind;
+use kernel::changes::ChangeRecord;
 use kernel::changes::ChangeWindow;
 use kernel::changes::DailyDigest;
 use kernel::changes::DigestRequest;
@@ -39,6 +40,7 @@ use crate::topics::same;
 use crate::topics::session;
 
 const FILED: &str = "00000000-0000-4000-8000-0000000000c1";
+const LATER: &str = "00000000-0000-4000-8000-0000000000c2";
 
 async fn topic(
     store: &dyn TopicStore,
@@ -93,7 +95,8 @@ where
     S: TopicStore + FactStore + DecisionStore + MemoryStore + SummaryStore,
 {
     let filed = session(FILED)?;
-    let summary = crate::facts::summarized(store, &filed, "Review backup retention").await?;
+    let summary =
+        crate::facts::summarized(store, filed.as_str(), "Review backup retention").await?;
     let backups = topic(store, "Backups", TopicKind::Work, None, 1).await?;
     let jobs = topic(store, "Backup jobs", TopicKind::Work, None, 2).await?;
     let nas = topic(
@@ -119,7 +122,7 @@ where
             key: FactKey::new("retention")?,
             value: FactValue::new("14 days")?,
             said: Said::Writer {
-                session: filed.clone(),
+                session: filed.clone().into(),
                 summary,
                 evidence: Evidence::quote("raised retention to 14 days"),
                 settled: false,
@@ -217,6 +220,98 @@ where
             .map(|(kind, _, _)| kind)
             .collect::<Vec<_>>(),
         vec![ChangeKind::Fact, ChangeKind::New],
+    )?;
+    Ok(())
+}
+
+fn writer_claim(
+    entity: TopicId,
+    key: &str,
+    value: &str,
+    session: &SessionId,
+    summary: uuid::Uuid,
+    minute: u32,
+) -> Result<NewClaim, Box<dyn std::error::Error>> {
+    Ok(NewClaim {
+        entity,
+        key: FactKey::new(key)?,
+        value: FactValue::new(value)?,
+        said: Said::Writer {
+            session: session.clone().into(),
+            summary,
+            evidence: Evidence::quote(value),
+            settled: false,
+        },
+        owner: Some(crate::owner()?),
+        at: at(minute),
+    })
+}
+
+pub async fn changes_read_only_the_facts_the_window_touched<S>(store: &S) -> Outcome
+where
+    S: TopicStore + FactStore + ChangeFeed + MemoryStore + SummaryStore,
+{
+    let first = session(FILED)?;
+    let second = session(LATER)?;
+    let earlier = crate::facts::summarized(store, first.as_str(), "Set up nas-01").await?;
+    let later = crate::facts::summarized(store, second.as_str(), "Raise retention").await?;
+    let nas = topic(
+        store,
+        "nas-01",
+        TopicKind::Entity,
+        Some(hosts(store).await?),
+        3,
+    )
+    .await?;
+    store
+        .assert_facts(&[
+            writer_claim(nas.id, "retention", "14 days", &first, earlier, 5)?,
+            writer_claim(nas.id, "os", "debian", &first, earlier, 5)?,
+        ])
+        .await?;
+    store
+        .assert_facts(&[writer_claim(
+            nas.id,
+            "retention",
+            "30 days",
+            &second,
+            later,
+            20,
+        )?])
+        .await?;
+    let window = ChangeWindow::between(at(10), at(60));
+    let mut read = Vec::new();
+    for record in store.records(&window).await? {
+        if let ChangeRecord::Claim { claim, .. } = record {
+            read.push((
+                claim.key.as_str().to_owned(),
+                claim.value.as_str().to_owned(),
+            ));
+        }
+    }
+    same(
+        "a touched fact is read with its earlier claims, an untouched one is not read",
+        read,
+        vec![
+            ("retention".to_owned(), "14 days".to_owned()),
+            ("retention".to_owned(), "30 days".to_owned()),
+        ],
+    )?;
+    same(
+        "the earlier claim still counts against the later one",
+        shown(&store.changes(&window).await?),
+        vec![
+            (
+                ChangeKind::Fact,
+                "retention: 30 days".to_owned(),
+                Some(second.to_string()),
+            ),
+            (
+                ChangeKind::Conflict,
+                "Sources disagree on retention: 30 days or 14 days".to_owned(),
+                Some(second.to_string()),
+            ),
+        ],
     )?;
     Ok(())
 }

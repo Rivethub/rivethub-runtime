@@ -55,7 +55,12 @@ pub(crate) fn session_event(update: acp::SessionUpdate) -> Result<Option<Session
         | acp::SessionUpdate::Notice(_)
         | acp::SessionUpdate::CompactionUpdate(_)
         | acp::SessionUpdate::CompactionSummaryChunk(_) => return Ok(None),
-        _ => Err(AcpError::UnmappedUpdate),
+        acp::SessionUpdate::PlanUpdate(_)
+        | acp::SessionUpdate::PlanRemoved(_)
+        | acp::SessionUpdate::SubagentUpdate(_)
+        | acp::SessionUpdate::SessionMessage(_)
+        | acp::SessionUpdate::SessionMessageChunk(_)
+        | _ => Err(AcpError::UnmappedUpdate),
     };
     event.map(Some)
 }

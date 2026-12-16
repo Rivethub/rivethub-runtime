@@ -215,6 +215,14 @@ pub trait SessionCatalog: Send + Sync {
         key: &SessionKey,
         query: &super::MessagesQuery,
     ) -> Result<super::SessionMessages, MemoryStoreError>;
+
+    async fn captured(
+        &self,
+        _start: Timestamp,
+        _end: Timestamp,
+    ) -> Result<Vec<(String, Timestamp)>, MemoryStoreError> {
+        Ok(Vec::new())
+    }
 }
 
 #[must_use]

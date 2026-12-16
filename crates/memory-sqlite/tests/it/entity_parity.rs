@@ -94,6 +94,12 @@ async fn entity_restating_a_fact_is_idempotent() -> TestResult {
 }
 
 #[tokio::test]
+async fn entity_facts_from_sessions_outside_the_harnesses() -> TestResult {
+    let fixture = fresh_store()?;
+    entities::rewrite::facts_from_sessions_outside_the_harnesses(&fixture.store).await
+}
+
+#[tokio::test]
 async fn entity_transcript_sources_and_window() -> TestResult {
     let fixture = fresh_store()?;
     entities::transcript::sources_then_window(&fixture.store).await
