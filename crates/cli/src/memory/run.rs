@@ -40,6 +40,7 @@ pub(super) async fn run(
         MemoryCommand::Pause(args) => super::pause::run(args, env).await,
         MemoryCommand::QueueStatus { json, sqlite } => queue_status(json, sqlite, env).await,
         MemoryCommand::Retry(job) => retry(job, env).await,
+        MemoryCommand::RetryFlagged(args) => super::retry_flagged::run(args, env).await,
         MemoryCommand::Requeue(job) => requeue(job, env).await,
         MemoryCommand::ToolSynth {
             limit,

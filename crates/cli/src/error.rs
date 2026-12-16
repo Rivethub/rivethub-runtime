@@ -233,6 +233,8 @@ pub enum Error {
     #[error(transparent)]
     MemoryPostgres(#[from] memory_postgres::Error),
     #[error(transparent)]
+    Flagged(#[from] kernel::flagged::FlaggedError),
+    #[error(transparent)]
     MemorySqlite(#[from] memory_sqlite::SqliteError),
     #[error(transparent)]
     MemoryImport(#[from] memory_sqlite::import::ImportError),
