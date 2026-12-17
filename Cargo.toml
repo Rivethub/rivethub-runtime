@@ -92,7 +92,7 @@ shlex = "2"
 similar = "3"
 similar-asserts = "2"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "uuid", "json", "migrate"] }
-strum = { version = "0.27", features = ["derive"] }
+strum = { version = "0.28", features = ["derive"] }
 subtle = "2"
 syn = { version = "3", features = ["full", "visit"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system", "user"] }
