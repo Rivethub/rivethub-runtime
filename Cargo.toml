@@ -26,7 +26,7 @@ capture = { path = "crates/capture", version = "0.8.3" }
 cargo_metadata = "0.23"
 jiff = { version = "1.0.1", default-features = false, features = ["std", "serde", "tz-system", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-platform", "perf-inline"] }
 jiff-sqlx = { version = "1.0.0", features = ["postgres"] }
-jiff-tzdb = "=0.1.4"
+jiff-tzdb = "=1.0.0"
 clap = { version = "4", features = ["derive"] }
 cli = { path = "crates/cli", version = "0.8.3" }
 config = { path = "crates/config", version = "0.8.3" }
