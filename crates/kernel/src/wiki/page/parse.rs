@@ -9,6 +9,7 @@ use super::slug::normalize_slug;
 use super::{
     PageCitation, PageDefect, WikiHistoryEntry, WikiMeta, WikiPage, WikiPageError, WikiSlug,
 };
+use crate::topics::fold;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter, strum::Display)]
 #[strum(serialize_all = "lowercase")]
@@ -90,11 +91,8 @@ pub fn parse_wiki_page(markdown: &str) -> Result<WikiPage, WikiPageError> {
         .ok_or(WikiPageError::Invalid(PageDefect::TitleRequired))?;
     let slug = stored
         .slug
-        .map(|slug| normalize_slug(&slug))
-        .filter(|slug| !slug.is_empty())
         .ok_or(WikiPageError::Invalid(PageDefect::SlugRequired))?;
-    let slug =
-        WikiSlug::try_from(slug).map_err(|_| WikiPageError::Invalid(PageDefect::SlugRequired))?;
+    let slug = stored_slug(&slug)?;
     let body = Body::read(body);
     let mut related: Vec<String> = Vec::new();
     for link in stored
@@ -128,6 +126,16 @@ pub fn parse_wiki_page(markdown: &str) -> Result<WikiPage, WikiPageError> {
         see_also: related,
         extra_sections: body.extra_sections,
     })
+}
+
+fn stored_slug(slug: &str) -> Result<WikiSlug, WikiPageError> {
+    let slug = slug.trim();
+    let slug = if fold(slug) == slug {
+        slug.to_owned()
+    } else {
+        normalize_slug(slug)
+    };
+    WikiSlug::try_from(slug).map_err(|_| WikiPageError::Invalid(PageDefect::SlugRequired))
 }
 
 fn split_frontmatter(markdown: &str) -> Option<(&str, &str)> {
