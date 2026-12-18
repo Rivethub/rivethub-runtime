@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use jiff::Timestamp;
+use kernel::wiki::builder::WikiWriteError;
 use kernel::wiki::page::WikiHistoryEntry;
 use kernel::wiki::page::WikiPage;
 use kernel::wiki::page::WikiSlug;
@@ -41,6 +42,70 @@ async fn read_unlocked_history_since_and_recompile_round_trip() -> Result<(), En
     assert_eq!(sha, head(&root)?);
     let archived = archive_text(&root)?;
     assert!(archived.contains("part-two, part-ten"), "{archived}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_non_ascii_slug_page_is_written_then_updated() -> Result<(), EntryError> {
+    let dir = tempfile::tempdir()?;
+    let root = dunce::canonicalize(dir.path())?;
+    let slug = WikiSlug::try_from("马里兰州".to_owned())?;
+    let repo = WikiRepository::for_store(root.clone());
+    let mut page = WikiPage::empty(slug.clone(), "马里兰州".to_owned());
+    page.current_state = "A state.".to_owned();
+    record(&repo, &mut page, stamp("2026-10-10T12:00:00Z")?).await?;
+    assert!(root.join("topics/马里兰州.md").is_file());
+    let mut read = repo
+        .read_unlocked(&slug)
+        .await?
+        .ok_or("the written page is missing")?;
+    assert_eq!(read.meta.slug, slug);
+    read.current_state = "An updated state.".to_owned();
+    record(&repo, &mut read, stamp("2026-10-11T12:00:00Z")?).await?;
+    let updated = repo
+        .read_unlocked(&slug)
+        .await?
+        .ok_or("the updated page is missing")?;
+    assert_eq!(updated.current_state, "An updated state.");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_page_whose_stored_slug_names_another_file_is_a_mismatch() -> Result<(), EntryError> {
+    let dir = tempfile::tempdir()?;
+    let root = dunce::canonicalize(dir.path())?;
+    std::fs::create_dir(root.join("topics"))?;
+    std::fs::write(
+        root.join("topics/apple-pie.md"),
+        "---\ntitle: Apple pie\nslug: other\n---\n",
+    )?;
+    let repo = WikiRepository::for_store(root);
+    let read = repo
+        .read_unlocked(&WikiSlug::try_from("apple-pie".to_owned())?)
+        .await;
+    assert!(
+        matches!(read, Err(WikiWriteError::SlugMismatch)),
+        "{read:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_legacy_slug_that_normalizes_to_its_file_still_reads() -> Result<(), EntryError> {
+    let dir = tempfile::tempdir()?;
+    let root = dunce::canonicalize(dir.path())?;
+    let file = "a".repeat(80);
+    std::fs::create_dir(root.join("topics"))?;
+    std::fs::write(
+        root.join(format!("topics/{file}.md")),
+        format!("---\ntitle: Long\nslug: {}\n---\n", "a".repeat(81)),
+    )?;
+    let slug = WikiSlug::try_from(file)?;
+    let read = WikiRepository::for_store(root)
+        .read_unlocked(&slug)
+        .await?
+        .ok_or("the legacy page is missing")?;
+    assert_eq!(read.meta.slug, slug);
     Ok(())
 }
 
