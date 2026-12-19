@@ -2362,7 +2362,7 @@ fn deploy_search() -> kernel::memory::SearchQuery {
         exclude_roles: Vec::new(),
         tool_name: None,
         tag: None,
-        limit: kernel::memory::Limit::clamped(Some(1), 20, 1..=50),
+        limit: kernel::memory::Limit::clamped(Some(50), 20, 1..=50),
     }
 }
 
