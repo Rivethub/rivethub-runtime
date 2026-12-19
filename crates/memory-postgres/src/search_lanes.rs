@@ -1,9 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Duration;
 
 use kernel::memory::MemoryScope;
-use kernel::tenancy::Scope;
 use parking_lot::Mutex;
 use sqlx::pool::PoolConnection;
 use sqlx::{Connection as _, PgConnection, Postgres, Transaction};
@@ -16,7 +14,6 @@ use crate::search_sql::ArmContext;
 
 const MAX_FORKS: usize = 3;
 const FORK_LOCK_WAIT: &str = "100ms";
-const WARM_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Half {
@@ -217,7 +214,6 @@ impl crate::PostgresMemory {
             };
             let Some(conn) = self.pool.try_acquire() else {
                 drop(permit);
-                self.warm_for_forks(wanted - forks.len());
                 break;
             };
             forks.push(Fork {
@@ -226,26 +222,6 @@ impl crate::PostgresMemory {
             });
         }
         forks
-    }
-
-    fn warm_for_forks(&self, missing: usize) {
-        let pool = self.pool.clone();
-        let roomy = move || {
-            let unopened = (pool.options().get_max_connections() as usize)
-                .saturating_sub(pool.size() as usize);
-            pool.num_idle() == 0 && unopened >= 2 * missing
-        };
-        if !roomy() {
-            return;
-        }
-        let pool = self.pool.clone();
-        tokio::spawn(Scope::Closed.run(async move {
-            if !roomy() {
-                return;
-            }
-            let opening = (0..missing).map(|_| tokio::time::timeout(WARM_WAIT, pool.acquire()));
-            drop(futures::future::join_all(opening).await);
-        }));
     }
 }
 
@@ -335,6 +311,24 @@ impl Queue {
     fn abandon(&self) {
         self.pending.lock().shared.clear();
     }
+
+    fn settle(&self, unit: Unit, found: &Contained) {
+        let Unit::Lexical {
+            kind,
+            patience: Patience::Optional,
+            ..
+        } = unit
+        else {
+            return;
+        };
+        if !found.as_ref().is_err_and(Error::timed_out) {
+            return;
+        }
+        let doomed = |pending: &Unit| matches!(pending, Unit::Lexical { kind: other, patience: Patience::Optional, .. } if *other == kind);
+        let mut pending = self.pending.lock();
+        pending.shared.retain(|pending| !doomed(pending));
+        pending.handed_back.retain(|pending| !doomed(pending));
+    }
 }
 
 pub(crate) type Contained = Result<Vec<ArmRow>, Error>;
@@ -349,7 +343,10 @@ async fn exporter_lane(
     let mut ran = Vec::new();
     while let Some(unit) = queue.next_for_exporter() {
         match run_unit(conn, memory, unit, inputs).await {
-            Ok(found) => ran.push((unit, found)),
+            Ok(found) => {
+                queue.settle(unit, &found);
+                ran.push((unit, found));
+            }
             Err(error) => {
                 queue.abandon();
                 return Err(error);
@@ -378,6 +375,7 @@ async fn fork_lane(
         let error = match run_unit(&mut tx, memory, unit, inputs).await {
             Ok(Err(error)) if !error.timed_out() => error,
             Ok(found) => {
+                queue.settle(unit, &found);
                 ran.push((unit, found));
                 continue;
             }
