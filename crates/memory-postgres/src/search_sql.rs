@@ -288,6 +288,10 @@ fn push_literal_score(
     tokens: &[String],
     text: LiteralText,
 ) {
+    if tokens.len() == 1 {
+        query.push("1.0::float8");
+        return;
+    }
     query.push("((0");
     for token in tokens {
         query.push(" + (CASE WHEN ");
