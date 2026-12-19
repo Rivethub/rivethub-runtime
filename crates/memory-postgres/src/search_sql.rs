@@ -6,10 +6,9 @@ use crate::search::ArmRow;
 use crate::search::TagFilter;
 use crate::search::{SearchOptions, SearchRead};
 use crate::search_literal::Patience;
-pub(crate) use arms::ArmContext;
+pub(crate) use arms::{ArmContext, lexical_half, sort_lexical};
 use jiff::Timestamp;
 use kernel::memory::MemoryHitSource;
-use kernel::memory::MemoryScope;
 use kernel::memory_core::recency_boost;
 use kernel::memory_core::{hybrid_pool, literal_tokens};
 use pgvector::HalfVector;
@@ -71,6 +70,9 @@ impl SearchTable {
     }
 }
 
+const SEARCH_NOW: &str =
+    "coalesce(nullif(current_setting('rh.search_now', true), '')::timestamptz, now())";
+
 pub(crate) fn semantic_floor(alias: &str) -> String {
     format!("least(length(btrim({alias}.content)) / 1000.0, 1.0)")
 }
@@ -93,7 +95,7 @@ pub(crate) fn recency_columns(table: SearchTable) -> String {
         ("0.6".to_string(), "rh_summary_access", "summary_id")
     };
     format!(
-        "(EXTRACT(EPOCH FROM (now() - {time})) / 86400.0)::float8 AS age_days, \
+        "(EXTRACT(EPOCH FROM ({SEARCH_NOW} - {time})) / 86400.0)::float8 AS age_days, \
          COALESCE((SELECT a.access_count FROM {access_table} a WHERE a.{access_key} = {alias}.id), \
                   {alias}.access_count, 0) AS access_count, \
          ({importance})::float8 AS importance"

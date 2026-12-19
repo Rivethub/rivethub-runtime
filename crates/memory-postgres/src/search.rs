@@ -1,5 +1,6 @@
 use crate::embed::EmbedAttempt;
 use crate::error::Error;
+use crate::search_lanes::{Inputs, hybrid_plan};
 use jiff::Timestamp;
 use kernel::memory::MemoryChunkMatch;
 use kernel::memory::MemoryFallback;
@@ -472,22 +473,26 @@ impl SearchRead<'_> {
         embed: EmbedAttempt,
     ) -> Result<SearchOutcome, Error> {
         let query = embed.vector().map(Vec::as_slice);
-        let fts_rows = self
-            .arm_rows(options, ArmKind::Fts, tag_filter, query)
-            .await?;
-        let trigram_rows = if literal_scan(&options.text) {
-            Some(
-                self.optional_literal_rows(options, tag_filter, query)
-                    .await?,
-            )
+        let scanned = literal_scan(&options.text);
+        let ef_search = match &embed {
+            EmbedAttempt::Embedded { ef_search, .. } => Some(*ef_search),
+            EmbedAttempt::NotWired | EmbedAttempt::Failed { .. } => None,
+        };
+        let units = hybrid_plan(options.scope, scanned, ef_search);
+        let inputs = Inputs {
+            options,
+            tag_filter,
+            query,
+        };
+        let mut ran = self.run_plan(&units, &inputs).await?;
+        let fts_rows = ran.lexical(ArmKind::Fts)?;
+        let trigram_rows = if scanned {
+            Some(ran.optional_lexical(ArmKind::Trigram)?)
         } else {
             None
         };
         let vector_rows = match &embed {
-            EmbedAttempt::Embedded { vector, ef_search } => Some(
-                self.vector_arm_rows(options, tag_filter, vector, *ef_search)
-                    .await?,
-            ),
+            EmbedAttempt::Embedded { .. } => Some(ran.vector()?),
             EmbedAttempt::NotWired | EmbedAttempt::Failed { .. } => None,
         };
 

@@ -601,3 +601,51 @@ async fn common_text_ranks_only_the_newest_five_thousand_matches(pool: PgPool) -
     );
     Ok(())
 }
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn a_hybrid_search_answers_alike_on_one_connection_or_several(pool: PgPool) -> TestResult {
+    seed_four(&pool).await?;
+    capture(
+        &pool,
+        "literal",
+        "deploy_v2 rollback waits for the staging gate",
+    )
+    .await?;
+    seed_all_four(&pool, &FakeProvider::fnv_embeddings(WIDTH)).await?;
+    let read_only = pool
+        .connect_options()
+        .as_ref()
+        .clone()
+        .options([("default_transaction_read_only", "on")]);
+    let several = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(read_only.clone())
+        .await?;
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(read_only)
+        .await?;
+    let mut answers = Vec::new();
+    for lanes in [&several, &single] {
+        let (memory, _) = wired(lanes, FakeProvider::fnv_embeddings(WIDTH));
+        answers.push(
+            memory
+                .search_outcome_for(&query("deploy_v2 rollback", SearchMode::Hybrid))
+                .await?
+                .hits,
+        );
+    }
+    let [several, one] = answers.as_slice() else {
+        return Err("two searches ran".into());
+    };
+    assert!(!several.is_empty(), "{several:?}");
+    assert_eq!(several.len(), one.len(), "{several:?} vs {one:?}");
+    for (left, right) in several.iter().zip(one) {
+        assert_eq!((&left.id, &left.content), (&right.id, &right.content));
+        assert!(
+            (left.score - right.score).abs() < 1e-6,
+            "{left:?} vs {right:?}"
+        );
+    }
+    Ok(())
+}
