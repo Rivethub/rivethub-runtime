@@ -71,3 +71,18 @@ pub(crate) async fn warm(pool: &PgPool, count: usize) -> Result<(), Box<dyn std:
     .await?;
     Ok(())
 }
+
+pub(crate) const FORK_ATTEMPTS: usize = 60;
+pub(crate) const FORKED_SEARCHES: usize = 3;
+
+pub(crate) fn forked_parts(lines: &testkit::logs::Lines) -> usize {
+    lines
+        .lock()
+        .iter()
+        .filter_map(|line| {
+            line.strip_prefix("DEBUG a search fork ran ")?
+                .strip_suffix(" parts")
+        })
+        .filter_map(|count| count.parse::<usize>().ok())
+        .sum()
+}

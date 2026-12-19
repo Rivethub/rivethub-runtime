@@ -4,6 +4,7 @@ use kernel::deadline::Deadline;
 use kernel::tenancy::Scope;
 use sqlx::PgConnection;
 use sqlx::postgres::PgPoolOptions;
+use strum::IntoEnumIterator as _;
 
 const MAINTENANCE_ON: &str = "on";
 const MAINTENANCE_OFF: &str = "off";
@@ -52,18 +53,53 @@ fn statement_timeout(left: Duration) -> String {
     format!("{millis}ms")
 }
 
+#[derive(Debug, Clone, Copy, strum::EnumIter)]
+pub(crate) enum Setting {
+    Principal,
+    Spaces,
+    Maintenance,
+    Jit,
+    StatementTimeout,
+}
+
+impl Setting {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Principal => "rh.principal",
+            Self::Spaces => "rh.spaces",
+            Self::Maintenance => "rh.maintenance",
+            Self::Jit => "jit",
+            Self::StatementTimeout => "statement_timeout",
+        }
+    }
+
+    fn value(self, context: &Context) -> Option<String> {
+        match self {
+            Self::Principal => Some(context.principal.clone()),
+            Self::Spaces => Some(context.spaces.clone()),
+            Self::Maintenance => Some(context.maintenance.to_owned()),
+            Self::Jit => Some("off".to_owned()),
+            Self::StatementTimeout => Deadline::remaining().map(statement_timeout),
+        }
+    }
+
+    pub(crate) fn names() -> Vec<&'static str> {
+        Self::iter().map(Self::name).collect()
+    }
+}
+
 pub(crate) async fn apply(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
     let context = context(Scope::current());
+    let values: Vec<_> = Setting::iter()
+        .map(|setting| setting.value(&context))
+        .collect();
     sqlx::query(
-        "SELECT set_config('rh.principal', $1, false), set_config('rh.spaces', $2, false), \
-                set_config('rh.maintenance', $3, false), set_config('jit', 'off', false), \
-                set_config('statement_timeout', coalesce($4, \
-                    (SELECT s.reset_val FROM pg_settings s WHERE s.name = 'statement_timeout')), false)",
+        "SELECT set_config(s.name, coalesce(s.value, \
+                    (SELECT p.reset_val FROM pg_settings p WHERE p.name = s.name)), false) \
+           FROM unnest($1::text[], $2::text[]) AS s(name, value)",
     )
-    .bind(context.principal)
-    .bind(context.spaces)
-    .bind(context.maintenance)
-    .bind(Deadline::remaining().map(statement_timeout))
+    .bind(Setting::names())
+    .bind(values)
     .execute(conn)
     .await
     .map(drop)

@@ -625,34 +625,34 @@ async fn a_hybrid_search_answers_alike_on_one_connection_or_several(pool: PgPool
         .max_connections(1)
         .connect_with(read_only)
         .await?;
-    crate::common::warm(&several, 4).await?;
-    let mut answers = Vec::new();
-    for lanes in [&several, &single] {
-        let (memory, _) = wired(lanes, FakeProvider::fnv_embeddings(WIDTH));
-        answers.push(
-            memory
-                .search_outcome_for(&query("deploy_v2 rollback", SearchMode::Hybrid))
-                .await?
-                .hits,
-        );
+    let search = query("deploy_v2 rollback", SearchMode::Hybrid);
+    let one = wired(&single, FakeProvider::fnv_embeddings(WIDTH))
+        .0
+        .search_outcome_for(&search)
+        .await?
+        .hits;
+    assert!(!one.is_empty(), "{one:?}");
+    let (memory, _) = wired(&several, FakeProvider::fnv_embeddings(WIDTH));
+    let mut forked = 0;
+    for _ in 0..crate::common::FORK_ATTEMPTS {
+        crate::common::warm(&several, 4).await?;
+        let (guard, lines) = testkit::logs::recorded();
+        let hits = memory.search_outcome_for(&search).await?.hits;
+        drop(guard);
+        assert_eq!(hits.len(), one.len(), "{hits:?} vs {one:?}");
+        for (left, right) in hits.iter().zip(&one) {
+            assert_eq!((&left.id, &left.content), (&right.id, &right.content));
+            assert!(
+                (left.score - right.score).abs() < 1e-6,
+                "{left:?} vs {right:?}"
+            );
+        }
+        forked += usize::from(crate::common::forked_parts(&lines) > 0);
+        if forked == crate::common::FORKED_SEARCHES {
+            return Ok(());
+        }
     }
-    assert!(
-        several.size() > 1,
-        "the search had connections to fork from"
-    );
-    let [several, one] = answers.as_slice() else {
-        return Err("two searches ran".into());
-    };
-    assert!(!several.is_empty(), "{several:?}");
-    assert_eq!(several.len(), one.len(), "{several:?} vs {one:?}");
-    for (left, right) in several.iter().zip(one) {
-        assert_eq!((&left.id, &left.content), (&right.id, &right.content));
-        assert!(
-            (left.score - right.score).abs() < 1e-6,
-            "{left:?} vs {right:?}"
-        );
-    }
-    Ok(())
+    Err(format!("only {forked} searches ran parts on forks").into())
 }
 
 #[sqlx::test(migrator = "migrate::POSTGRES")]

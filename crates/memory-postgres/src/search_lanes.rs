@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 
 use kernel::memory::MemoryScope;
+use kernel::tenancy::Scope;
 use parking_lot::Mutex;
 use sqlx::pool::PoolConnection;
 use sqlx::{Connection as _, PgConnection, Postgres, Transaction};
@@ -14,6 +16,7 @@ use crate::search_sql::ArmContext;
 
 const MAX_FORKS: usize = 3;
 const FORK_LOCK_WAIT: &str = "100ms";
+const WARM_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Half {
@@ -58,7 +61,7 @@ pub(crate) struct Inputs<'a> {
     pub(crate) query: Option<&'a [f32]>,
 }
 
-pub(crate) struct Ran(Vec<(Unit, Result<Vec<ArmRow>, Error>)>);
+pub(crate) struct Ran(Found);
 
 impl Ran {
     fn take(&mut self, wanted: impl Fn(Unit) -> bool) -> Result<Vec<ArmRow>, Error> {
@@ -151,40 +154,35 @@ impl SearchRead<'_> {
             .into_iter()
             .filter_map(|fork| Some(fork_lane(memory, setup.as_ref()?, &queue, inputs, fork)))
             .collect();
-        let (exported, forked) = futures::join!(
+        let (mut ran, forked) = futures::try_join!(
             exporter_lane(&mut self.tx, memory, &queue, inputs),
-            futures::future::join_all(forks),
-        );
-        let mut ran = exported?;
+            futures::future::try_join_all(forks),
+        )?;
         ran.extend(forked.into_iter().flatten());
         ran.extend(exporter_lane(&mut self.tx, memory, &queue, inputs).await?);
         Ok(Ran(ran))
     }
 
     async fn forks(&mut self, wanted: usize) -> Result<Option<(ForkSetup, Vec<Fork>)>, Error> {
-        let claimed = self.memory.claim_forks(wanted);
-        if claimed.is_empty() {
+        if wanted == 0 || !self.memory.may_fork() {
             return Ok(None);
         }
-        match self.fork_setup().await {
-            Ok(Some(setup)) => Ok(Some((setup, claimed))),
-            other => {
-                drop(claimed);
-                other.map(|_| None)
-            }
-        }
+        let Some(setup) = self.fork_setup().await? else {
+            return Ok(None);
+        };
+        let claimed = self.memory.claim_forks(wanted);
+        Ok((!claimed.is_empty()).then_some((setup, claimed)))
     }
 
     async fn fork_setup(&mut self) -> Result<Option<ForkSetup>, Error> {
-        let (snapshot, settings): (Option<String>, Vec<String>) = sqlx::query_as(
+        let (snapshot, now, settings): (Option<String>, String, Vec<String>) = sqlx::query_as(
             "SELECT CASE WHEN pg_is_in_recovery() THEN NULL ELSE pg_export_snapshot() END,
-                    ARRAY[now()::text,
-                          coalesce(current_setting('rh.principal', true), ''),
-                          coalesce(current_setting('rh.spaces', true), ''),
-                          coalesce(current_setting('rh.maintenance', true), ''),
-                          current_setting('statement_timeout'),
-                          current_setting('jit')]",
+                    now()::text,
+                    ARRAY(SELECT coalesce(current_setting(s.name, true), '')
+                            FROM unnest($1::text[]) WITH ORDINALITY AS s(name, n)
+                           ORDER BY s.n)",
         )
+        .bind(crate::scope::Setting::names())
         .fetch_one(&mut *self.tx)
         .await
         .map_err(|source| Error::operation("search snapshot", source))?;
@@ -196,52 +194,80 @@ impl SearchRead<'_> {
                 "the search snapshot id {snapshot} is not a snapshot id"
             )));
         }
-        Ok(Some(ForkSetup { snapshot, settings }))
+        Ok(Some(ForkSetup {
+            snapshot,
+            now,
+            settings,
+        }))
     }
 }
 
 impl crate::PostgresMemory {
+    fn may_fork(&self) -> bool {
+        self.search_forks.available_permits() > 0
+            && (self.pool.num_idle() > 0
+                || self.pool.size() < self.pool.options().get_max_connections())
+    }
+
     fn claim_forks(&self, wanted: usize) -> Vec<Fork> {
         let mut forks = Vec::new();
-        let mut cold = Vec::new();
-        for _ in 0..wanted {
+        while forks.len() < wanted {
             let Ok(permit) = Arc::clone(&self.search_forks).try_acquire_owned() else {
                 break;
             };
-            match self.pool.try_acquire() {
-                Some(conn) => forks.push(Fork {
-                    conn,
-                    _permit: permit,
-                }),
-                None => cold.push(permit),
-            }
+            let Some(conn) = self.pool.try_acquire() else {
+                drop(permit);
+                self.warm_for_forks(wanted - forks.len());
+                break;
+            };
+            forks.push(Fork {
+                conn,
+                permit: Some(permit),
+            });
         }
-        self.warm_for_forks(cold);
         forks
     }
 
-    fn warm_for_forks(&self, permits: Vec<OwnedSemaphorePermit>) {
-        let free = (self.pool.options().get_max_connections() as usize)
-            .saturating_sub(self.pool.size() as usize);
-        if permits.is_empty() || free < permits.len() {
+    fn warm_for_forks(&self, missing: usize) {
+        let pool = self.pool.clone();
+        let roomy = move || {
+            let unopened = (pool.options().get_max_connections() as usize)
+                .saturating_sub(pool.size() as usize);
+            pool.num_idle() == 0 && unopened >= 2 * missing
+        };
+        if !roomy() {
             return;
         }
         let pool = self.pool.clone();
-        tokio::spawn(async move {
-            let opened = futures::future::join_all(permits.iter().map(|_| pool.acquire())).await;
-            drop(opened);
-            drop(permits);
-        });
+        tokio::spawn(Scope::Closed.run(async move {
+            if !roomy() {
+                return;
+            }
+            let opening = (0..missing).map(|_| tokio::time::timeout(WARM_WAIT, pool.acquire()));
+            drop(futures::future::join_all(opening).await);
+        }));
     }
 }
 
 struct Fork {
     conn: PoolConnection<Postgres>,
-    _permit: OwnedSemaphorePermit,
+    permit: Option<OwnedSemaphorePermit>,
+}
+
+impl Drop for Fork {
+    fn drop(&mut self) {
+        let permit = self.permit.take();
+        let returned = self.conn.return_to_pool();
+        tokio::spawn(async move {
+            returned.await;
+            drop(permit);
+        });
+    }
 }
 
 struct ForkSetup {
     snapshot: String,
+    now: String,
     settings: Vec<String>,
 }
 
@@ -258,11 +284,12 @@ impl ForkSetup {
             .await?;
         sqlx::query(
             "SELECT set_config(name, value, true)
-               FROM unnest(ARRAY['rh.search_now', 'rh.principal', 'rh.spaces', 'rh.maintenance',
-                                 'statement_timeout', 'jit', 'lock_timeout'],
-                           $1::text[] || $2::text) AS setting(name, value)",
+               FROM unnest($1::text[] || ARRAY['rh.search_now', 'lock_timeout'],
+                           $2::text[] || ARRAY[$3::text, $4::text]) AS setting(name, value)",
         )
+        .bind(crate::scope::Setting::names())
         .bind(&self.settings)
+        .bind(&self.now)
         .bind(FORK_LOCK_WAIT)
         .execute(&mut *fork)
         .await?;
@@ -338,12 +365,12 @@ async fn fork_lane(
     queue: &Queue,
     inputs: &Inputs<'_>,
     mut fork: Fork,
-) -> Found {
+) -> Result<Found, Error> {
     let mut tx = match setup.begin(&mut fork.conn).await {
         Ok(tx) => tx,
         Err(error) => {
             tracing::debug!(%error, "a search fork did not open; the search runs on fewer connections");
-            return Vec::new();
+            return Ok(Vec::new());
         }
     };
     let mut ran = Vec::new();
@@ -354,6 +381,10 @@ async fn fork_lane(
                 ran.push((unit, found));
                 continue;
             }
+            Err(error) if error.timed_out() => {
+                queue.abandon();
+                return Err(error);
+            }
             Err(error) => error,
         };
         tracing::debug!(%error, "a search fork failed; its part runs on the search connection");
@@ -363,7 +394,8 @@ async fn fork_lane(
     if let Err(error) = tx.rollback().await {
         tracing::debug!(%error, "a search fork did not roll back cleanly");
     }
-    ran
+    tracing::debug!("a search fork ran {} parts", ran.len());
+    Ok(ran)
 }
 
 async fn run_unit(
