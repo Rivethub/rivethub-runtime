@@ -10,7 +10,6 @@ use kernel::wiki::entity_pass::MentionNote;
 use kernel::wiki::entity_pass::PublishOutcome;
 use kernel::wiki::entity_pass::StoredRewrite;
 use kernel::wiki::entity_pass::TranscriptMessage;
-use kernel::wiki::entity_pass::changed_from;
 use kernel::wiki::entity_pass::older_than_mark;
 use kernel::wiki::entity_pass::parse_rewrite;
 use kernel::wiki::entity_pass::prose_article;
@@ -538,7 +537,7 @@ pub(in crate::entity_builder) fn stored_rewrite(
         seen: Some(page.seen.clone()),
         summary: summary.to_owned(),
         article: prose_article(&rewrite.article),
-        facts: changed_from(&page.facts, reconciled.facts),
+        facts: reconciled.facts,
         history: session_history(
             lead.id,
             lead.conversation_id,

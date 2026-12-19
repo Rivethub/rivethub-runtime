@@ -15,7 +15,6 @@ use kernel::wiki::entity_pass::MentionNote;
 use kernel::wiki::entity_pass::PreparedFact;
 use kernel::wiki::entity_pass::PreparedHistory;
 use kernel::wiki::entity_pass::StoredRewrite;
-use kernel::wiki::entity_pass::changed_from;
 use memory_postgres::PostgresMemory;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -99,13 +98,10 @@ async fn side_by_side_case(pool: PgPool) -> TestResult {
         &[("gpus", "8", "2026-11-09T00:30:00Z")],
         "Added GPUs.",
     );
-    stale.facts = changed_from(
-        &seen.facts,
-        vec![
-            fact(later, conversation, "ram", &ram.value, ram.as_of),
-            fact(later, conversation, "gpus", "8", at("2026-11-09T00:30:00Z")),
-        ],
-    );
+    stale.facts = vec![
+        fact(later, conversation, "ram", &ram.value, ram.as_of),
+        fact(later, conversation, "gpus", "8", at("2026-11-09T00:30:00Z")),
+    ];
     second.apply(&stale, at("2026-11-09T01:00:00Z")).await?;
     second.release().await?;
     let current: Vec<(String, String)> =
