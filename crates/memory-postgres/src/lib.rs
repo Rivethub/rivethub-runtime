@@ -13,6 +13,7 @@ pub mod embed;
 mod embedding_store;
 mod entity_builder;
 pub mod error;
+pub mod fact_repeats;
 mod facts;
 mod flagged;
 mod graphile;

@@ -27,6 +27,13 @@ async fn the_builder_reads_the_same_current_facts_as_the_full_history(pool: PgPo
     Scope::Maintenance.run(current_case(pool)).await
 }
 
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn pruning_keeps_first_values_and_changes_and_removes_only_repeats(
+    pool: PgPool,
+) -> TestResult {
+    Scope::Maintenance.run(prune_case(pool)).await
+}
+
 async fn restatement_case(pool: PgPool) -> TestResult {
     let entity = seed_entity(&pool).await?;
     let directory = tempfile::tempdir()?;
@@ -149,6 +156,66 @@ async fn current_case(pool: PgPool) -> TestResult {
         ]
     );
     assert_eq!(page.fixed, ["role"]);
+    Ok(())
+}
+
+async fn prune_case(pool: PgPool) -> TestResult {
+    let entity = seed_entity(&pool).await?;
+    let ram = seed_fact(&pool, entity, "ram").await?;
+    let os = seed_fact(&pool, entity, "os").await?;
+    let mut kept = Vec::new();
+    kept.push(writer(&pool, ram, "8 GB", hour(1), hour(1)).await?);
+    writer(&pool, ram, "8 GB", hour(2), hour(2)).await?;
+    writer(&pool, ram, "8 GB", hour(1), hour(9)).await?;
+    kept.push(writer(&pool, ram, "16 GB", hour(3), hour(3)).await?);
+    writer(&pool, ram, "16 GB", hour(4), hour(4)).await?;
+    kept.push(writer(&pool, ram, "8 GB", hour(5), hour(5)).await?);
+    kept.push(writer(&pool, os, "debian", hour(1), hour(1)).await?);
+    kept.push(you(&pool, os, "debian", false, hour(2)).await?);
+    writer(&pool, os, "debian", hour(3), hour(3)).await?;
+    let memory = PostgresMemory::new(pool.clone());
+    let topic = TopicId::from_uuid(entity);
+    let before = facts_as_of(&memory.claims(topic).await?, None);
+    let counted = memory.fact_repeats().await?;
+    assert_eq!(
+        (counted.claims, counted.repeats, counted.removed),
+        (9, 4, 0)
+    );
+    assert_eq!(
+        memory.claims(topic).await?.len(),
+        9,
+        "counting removes nothing"
+    );
+    let pruned = memory.prune_fact_repeats().await?;
+    assert_eq!((pruned.claims, pruned.repeats, pruned.removed), (9, 4, 4));
+    let mut left: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT c.id FROM rh_entity_fact_claims c JOIN rh_entity_facts f ON f.id = c.fact_id
+          WHERE f.topic_id = $1",
+    )
+    .bind(entity)
+    .fetch_all(&pool)
+    .await?;
+    left.sort();
+    kept.sort();
+    assert_eq!(left, kept);
+    let after = facts_as_of(&memory.claims(topic).await?, None);
+    let shape = |states: &[kernel::facts::FactState]| {
+        states
+            .iter()
+            .map(|state| {
+                (
+                    state.key.clone(),
+                    state.value.clone(),
+                    state.since,
+                    state.pinned,
+                    state.previous.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shape(&after), shape(&before));
+    let again = memory.prune_fact_repeats().await?;
+    assert_eq!((again.claims, again.repeats, again.removed), (5, 0, 0));
     Ok(())
 }
 
