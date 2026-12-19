@@ -40,7 +40,21 @@ pub fn render_history(lines: &[HistoryLine]) -> Vec<WikiHistoryEntry> {
 
 #[must_use]
 pub fn snapshot_of(facts: &[LiveFact], history: &[HistoryLine]) -> String {
-    let mut facts: Vec<String> = facts
+    let mut history: Vec<String> = history
+        .iter()
+        .map(|line| format!("{} {} {}", line.summary_id, line.date, line.sentence))
+        .collect();
+    history.sort();
+    format!("{}\n{}", fact_lines(facts), history.join("\n"))
+}
+
+#[must_use]
+pub fn page_revision(summary: &str, article: &str, facts: &[LiveFact]) -> String {
+    format!("{summary}\0{article}\0{}", fact_lines(facts))
+}
+
+fn fact_lines(facts: &[LiveFact]) -> String {
+    let mut lines: Vec<String> = facts
         .iter()
         .map(|fact| {
             format!(
@@ -52,13 +66,8 @@ pub fn snapshot_of(facts: &[LiveFact], history: &[HistoryLine]) -> String {
             )
         })
         .collect();
-    facts.sort();
-    let mut history: Vec<String> = history
-        .iter()
-        .map(|line| format!("{} {} {}", line.summary_id, line.date, line.sentence))
-        .collect();
-    history.sort();
-    format!("{}\n{}", facts.join("\n"), history.join("\n"))
+    lines.sort();
+    lines.join("\n")
 }
 
 #[must_use]

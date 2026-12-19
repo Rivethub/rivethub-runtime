@@ -13,9 +13,9 @@ use kernel::wiki::entity_pass::MentionNote;
 use kernel::wiki::entity_pass::PreparedEntity;
 use kernel::wiki::entity_pass::PublishOutcome;
 use kernel::wiki::entity_pass::StoredRewrite;
+use kernel::wiki::entity_pass::page_revision;
 use kernel::wiki::entity_pass::prose_article;
 use kernel::wiki::page::WikiSlug;
-use sqlx::Connection;
 use sqlx::PgConnection;
 use sqlx::Postgres;
 use sqlx::Transaction;
@@ -30,7 +30,6 @@ use super::error::query_error;
 use super::error::store_error;
 use super::rewrite::advance_mark_at;
 use super::rewrite::applied_mark;
-use super::rewrite::chosen_prose;
 use super::rewrite::mark_is_ahead;
 use super::rewrite::upsert_history;
 use super::rewrite::write_rewrite;
@@ -66,16 +65,20 @@ pub(super) struct PgLease {
 #[async_trait]
 impl EntityLease for PgLease {
     async fn page(&mut self) -> Result<EntityPage, EntityStoreError> {
-        let mut tx = self.pool.begin().await.map_err(query_error)?;
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await
+            .map_err(query_error)?;
         let current = super::claims::current_facts(&mut tx, self.id).await?;
         let view = load_view(&mut tx, self.id).await?;
-        let prose = load_page_prose(&mut tx, &view, &self.home).await?;
+        let prose = shown_prose(&mut tx, &view, &self.home).await?;
         let observed_types = observed_types(&mut tx, self.id).await?;
         tx.commit().await.map_err(query_error)?;
         Ok(EntityPage {
-            seen: view.snapshot,
+            seen: page_revision(&prose.summary, &prose.article, &current.facts),
             summary: prose.summary,
-            article: prose_article(&prose.article),
+            article: prose.article,
             facts: current.facts,
             observed_types,
             fixed: current.fixed,
@@ -96,8 +99,7 @@ impl EntityLease for PgLease {
                 "entity rewrite has no owner",
             ))));
         }
-        let mut conn = self.pool.acquire().await.map_err(query_error)?.detach();
-        let mut tx = locked(&mut conn, self.id).await?;
+        let mut tx = locked(&self.pool, self.id).await?;
         let mut repository = match WikiRepository::new(self.directory.clone()).lock().await {
             Ok(repository) => repository,
             Err(error) => return finish_page_write(tx, Err(error.into())).await,
@@ -109,11 +111,10 @@ impl EntityLease for PgLease {
                 .collect();
             guard(&mut tx, &inputs, &body.owner).await?;
             let view = load_view(&mut tx, self.id).await?;
-            if body
-                .seen
-                .as_ref()
-                .is_some_and(|seen| *seen != view.snapshot)
-            {
+            let stored = shown_prose(&mut tx, &view, &self.home).await?;
+            if body.seen.as_ref().is_some_and(|seen| {
+                *seen != page_revision(&stored.summary, &stored.article, &view.facts)
+            }) {
                 return Ok(PublishOutcome::Stale(Box::new(view)));
             }
             let older = mark_is_ahead(&mut tx, view.id, body).await?;
@@ -122,7 +123,14 @@ impl EntityLease for PgLease {
                 upsert_history(&mut tx, view.id, line, &body.owner).await?;
             }
             let fresh = load_view(&mut tx, self.id).await?;
-            let prose = chosen_prose(&mut tx, &view, &self.home, body, older).await?;
+            let prose = if older {
+                stored
+            } else {
+                EntityProse {
+                    summary: body.summary.clone(),
+                    article: body.article.clone(),
+                }
+            };
             write_page(&mut tx, &mut repository, &fresh, &self.home, &prose, now)
                 .await
                 .map(PublishOutcome::from)
@@ -142,8 +150,7 @@ impl EntityLease for PgLease {
                 "entity mention has no owner",
             ))));
         }
-        let mut conn = self.pool.acquire().await.map_err(query_error)?.detach();
-        let mut tx = locked(&mut conn, self.id).await?;
+        let mut tx = locked(&self.pool, self.id).await?;
         let mut repository = if note.history.is_some() {
             match WikiRepository::new(self.directory.clone()).lock().await {
                 Ok(repository) => Some(repository),
@@ -173,11 +180,7 @@ impl EntityLease for PgLease {
                 return Ok(None);
             };
             let fresh = load_view(&mut tx, self.id).await?;
-            let stored = load_page_prose(&mut tx, &fresh, &self.home).await?;
-            let prose = EntityProse {
-                summary: stored.summary,
-                article: prose_article(&stored.article),
-            };
+            let prose = shown_prose(&mut tx, &fresh, &self.home).await?;
             let written = write_page(&mut tx, repository, &fresh, &self.home, &prose, now).await?;
             Ok(Some(written.git_sha))
         }
@@ -203,10 +206,10 @@ impl EntityLease for PgLease {
 }
 
 async fn locked(
-    conn: &mut PgConnection,
+    pool: &sqlx::PgPool,
     id: Uuid,
-) -> Result<Transaction<'_, Postgres>, EntityStoreError> {
-    let mut tx = conn.begin().await.map_err(query_error)?;
+) -> Result<Transaction<'static, Postgres>, EntityStoreError> {
+    let mut tx = pool.begin().await.map_err(query_error)?;
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
         .bind(ENTITY_LOCK_CLASS)
         .bind(format!("id:{id}"))
@@ -216,22 +219,17 @@ async fn locked(
     Ok(tx)
 }
 
-pub(super) struct PageText {
-    pub(super) summary: String,
-    pub(super) article: String,
-}
-
 #[derive(Debug, sqlx::FromRow)]
 struct ProseRow {
     current_state: String,
     article: String,
 }
 
-pub(super) async fn load_page_prose(
+async fn shown_prose(
     tx: &mut Transaction<'_, Postgres>,
     view: &EntityView,
     home: &WikiScope,
-) -> Result<PageText, EntityStoreError> {
+) -> Result<EntityProse, EntityStoreError> {
     let target = page_key(tx, view.id, &view.slug, home).await?;
     let row = sqlx::query_as::<_, ProseRow>(
         "SELECT current_state, article FROM rh_wiki_topics WHERE slug = $1",
@@ -240,23 +238,10 @@ pub(super) async fn load_page_prose(
     .fetch_optional(&mut **tx)
     .await
     .map_err(query_error)?;
-    Ok(row.map_or_else(PageText::empty, PageText::from_row))
-}
-
-impl PageText {
-    fn empty() -> Self {
-        Self {
-            summary: String::new(),
-            article: String::new(),
-        }
-    }
-
-    fn from_row(row: ProseRow) -> Self {
-        Self {
-            summary: row.current_state,
-            article: row.article,
-        }
-    }
+    Ok(row.map_or_else(EntityProse::default, |row| EntityProse {
+        summary: row.current_state,
+        article: prose_article(&row.article),
+    }))
 }
 
 pub(super) async fn entity_home(

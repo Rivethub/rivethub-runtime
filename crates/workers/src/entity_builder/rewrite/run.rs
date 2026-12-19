@@ -186,7 +186,7 @@ fn job_fatal(error: &WorkerError) -> bool {
 fn store_retries(error: &EntityStoreError) -> bool {
     matches!(
         error,
-        EntityStoreError::Query(_) | EntityStoreError::Page(_)
+        EntityStoreError::Query(_) | EntityStoreError::Page(_) | EntityStoreError::Changed(_)
     )
 }
 
@@ -255,19 +255,14 @@ async fn rewrite_held(
     lease: &mut dyn kernel::wiki::entity_pass::EntityLease,
     mention: &str,
 ) -> Result<Option<StoredPage>, WorkerError> {
-    if let Some(stored) =
-        rewrite_from_page(env, leaves, view, passages, lease, mention, true).await?
-    {
+    if let Some(stored) = rewrite_from_page(env, leaves, view, passages, lease, mention).await? {
         return Ok(stored);
     }
-    rewrite_from_page(env, leaves, view, passages, lease, mention, false)
+    rewrite_from_page(env, leaves, view, passages, lease, mention)
         .await?
-        .ok_or_else(|| WorkerError::Llm {
-            message: format!("entity {} changed while its page was rewritten", view.slug),
-        })
+        .ok_or(WorkerError::EntityStore(EntityStoreError::Changed(view.id)))
 }
 
-#[expect(clippy::too_many_arguments)]
 async fn rewrite_from_page(
     env: &EntityBuilderEnv<'_>,
     leaves: &[EntityLeaf],
@@ -275,18 +270,12 @@ async fn rewrite_from_page(
     passages: &str,
     lease: &mut dyn kernel::wiki::entity_pass::EntityLease,
     mention: &str,
-    checked: bool,
 ) -> Result<Option<Option<StoredPage>>, WorkerError> {
     let page = lease.page().await?;
     let mark = lease.applied_through().await?;
     let older = session_of(leaves).is_some_and(|session| mark_is_ahead(session, mark));
     match accepted_rewrite(env, view, leaves, &page, passages, older, mention).await? {
-        AcceptedRewrite::Page(mut body) => {
-            if !checked {
-                body.seen = None;
-            }
-            Ok(store_page(env, view, lease, &body).await?.map(Some))
-        }
+        AcceptedRewrite::Page(body) => Ok(store_page(env, view, lease, &body).await?.map(Some)),
         AcceptedRewrite::Empty(sentence) => note_empty(env, view, leaves, lease, &page, &sentence)
             .await
             .map(Some),
