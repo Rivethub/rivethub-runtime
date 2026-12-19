@@ -1447,6 +1447,7 @@ async fn write_while_repository_held(
             .map(|sha| sha.is_some())
     } else {
         let rewrite = StoredRewrite {
+            seen: None,
             summary: "A brass valve.".to_owned(),
             article: "The brass valve seals the test pipe.".to_owned(),
             facts: Vec::new(),

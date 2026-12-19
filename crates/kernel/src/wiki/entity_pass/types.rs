@@ -271,10 +271,13 @@ pub struct EntityPage {
     pub observed_types: Vec<String>,
 
     pub fixed: Vec<String>,
+
+    pub seen: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredRewrite {
+    pub seen: Option<String>,
     pub summary: String,
     pub article: String,
     pub facts: Vec<PreparedFact>,

@@ -386,6 +386,7 @@ async fn entity_publication_holds_the_repository_through_the_row() -> Sent {
         lease
             .apply(
                 &StoredRewrite {
+                    seen: None,
                     summary: "Again.".to_owned(),
                     article: "Still locked.".to_owned(),
                     facts: vec![PreparedFact {

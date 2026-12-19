@@ -423,6 +423,7 @@ fn host_leaf() -> EntityLeaf {
 
 fn page_with_ram() -> EntityPage {
     EntityPage {
+        seen: String::new(),
         summary: "Host.".to_owned(),
         article: "Lead.".to_owned(),
         facts: vec![LiveFact {
@@ -959,6 +960,7 @@ struct MarkLease {
 impl EntityLease for MarkLease {
     async fn page(&mut self) -> Result<EntityPage, EntityStoreError> {
         Ok(EntityPage {
+            seen: String::new(),
             summary: String::new(),
             article: String::new(),
             facts: Vec::new(),

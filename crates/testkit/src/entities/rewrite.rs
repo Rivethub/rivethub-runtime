@@ -18,6 +18,7 @@ pub(super) fn body(
 ) -> StoredRewrite {
     let as_of = leaf.start;
     StoredRewrite {
+        seen: None,
         summary: summary.to_owned(),
         article: format!("{summary} More about this host."),
         facts: facts

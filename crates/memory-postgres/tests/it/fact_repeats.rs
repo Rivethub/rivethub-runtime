@@ -238,6 +238,7 @@ fn rewrite(
     facts: &[(&str, &str, Timestamp)],
 ) -> StoredRewrite {
     StoredRewrite {
+        seen: None,
         summary: "Host.".to_owned(),
         article: "Lead.".to_owned(),
         facts: facts

@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use uuid::Uuid;
 
+use crate::facts::FactKey;
+
 use super::ledger::place_as_of;
 use super::types::CONTRADICTED;
 use super::types::EntityRewrite;
@@ -66,6 +68,24 @@ fn one_snapshot_fact(
         summary_id,
         conversation_id,
     })
+}
+
+#[must_use]
+pub fn changed_from(page: &[LiveFact], facts: Vec<PreparedFact>) -> Vec<PreparedFact> {
+    facts
+        .into_iter()
+        .filter(|fact| {
+            !page.iter().any(|live| {
+                same_key(&live.attribute, &fact.attribute)
+                    && live.value.trim() == fact.value.trim()
+                    && fact.as_of >= live.as_of
+            })
+        })
+        .collect()
+}
+
+fn same_key(left: &str, right: &str) -> bool {
+    matches!((FactKey::new(left), FactKey::new(right)), (Ok(left), Ok(right)) if left == right)
 }
 
 #[expect(clippy::too_many_arguments)]

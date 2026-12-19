@@ -28,6 +28,7 @@ pub use parse::parse_rewrite;
 pub use parse::rewrite_schema;
 pub use prepare::merge_same;
 pub use prepare::prepare;
+pub use reconcile::changed_from;
 pub use reconcile::normalize_evidence;
 pub use reconcile::reconcile_facts;
 pub use reconcile::snapshot_facts;

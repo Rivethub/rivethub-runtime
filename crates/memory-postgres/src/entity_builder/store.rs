@@ -54,7 +54,6 @@ use super::lease::PgLease;
 use super::lease::entity_home;
 use super::lease::finish_page_write;
 use super::lease::hold_payload;
-use super::lease::ignore_idle_timeout;
 use super::lease::publish_current_page;
 use super::lease::release_page;
 use super::rewrite::write_history;
@@ -269,23 +268,11 @@ impl EntityStore for PostgresMemory {
     }
 
     async fn lease_entity(&self, id: Uuid) -> Result<Box<dyn EntityLease>, EntityStoreError> {
-        let options = self.pool.connect_options();
-        let mut conn = sqlx::PgConnection::connect_with(options.as_ref())
-            .await
-            .map_err(query_error)?;
-        crate::scope::apply(&mut conn).await.map_err(query_error)?;
-        ignore_idle_timeout(&mut conn).await;
-        let key = format!("id:{id}");
-        sqlx::query("SELECT pg_advisory_lock($1, hashtext($2))")
-            .bind(ENTITY_LOCK_CLASS)
-            .bind(&key)
-            .execute(&mut conn)
-            .await
-            .map_err(query_error)?;
+        let mut conn = self.pool.acquire().await.map_err(query_error)?;
         let home = entity_home(&mut conn, id, self.wiki_primary()).await?;
         let directory = self.wiki_home(&home.directory).map_err(store_error)?;
         Ok(Box::new(PgLease {
-            conn: Some(conn),
+            pool: self.pool.clone(),
             id,
             home,
             directory,

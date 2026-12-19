@@ -3,6 +3,7 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use kernel::facts::FactStore;
+use kernel::facts::facts_as_of;
 use kernel::review::ReviewKey;
 use kernel::review::fact_reviews;
 use kernel::tenancy::Scope;
@@ -14,6 +15,7 @@ use kernel::wiki::entity_pass::MentionNote;
 use kernel::wiki::entity_pass::PreparedFact;
 use kernel::wiki::entity_pass::PreparedHistory;
 use kernel::wiki::entity_pass::StoredRewrite;
+use kernel::wiki::entity_pass::changed_from;
 use memory_postgres::PostgresMemory;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -48,6 +50,83 @@ async fn concurrent_rewrites_of_one_entity_keep_every_history_line(pool: PgPool)
 #[sqlx::test(migrator = "migrate::POSTGRES")]
 async fn a_restated_fact_from_the_same_session_adds_no_claim(pool: PgPool) -> TestResult {
     Scope::Maintenance.run(restated_case(pool)).await
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn rewrites_of_one_entity_read_side_by_side_and_keep_each_change(pool: PgPool) -> TestResult {
+    Scope::Maintenance.run(side_by_side_case(pool)).await
+}
+
+async fn side_by_side_case(pool: PgPool) -> TestResult {
+    let conversation = seed_conversation(&pool).await?;
+    let older = seed_leaf(&pool, conversation, at("2026-11-01T00:00:00Z")).await?;
+    let newer = seed_leaf(&pool, conversation, at("2026-11-07T00:00:00Z")).await?;
+    let later = seed_leaf(&pool, conversation, at("2026-11-09T00:00:00Z")).await?;
+    let entity = Uuid::new_v4();
+    seed_entity(&pool, entity, &format!("side-{entity}")).await?;
+    seed_fact(&pool, entity, "ram", "87 GB available", older, conversation).await?;
+    let directory = tempfile::tempdir()?;
+    let memory =
+        PostgresMemory::new(pool.clone()).with_wiki_directory(directory.path().to_path_buf());
+    let mut first = memory.lease_entity(entity).await?;
+    first.page().await?;
+    let (mut second, seen) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut lease = memory.lease_entity(entity).await?;
+        let page = lease.page().await?;
+        Ok::<_, EntityStoreError>((lease, page))
+    })
+    .await??;
+    let change = session_rewrite(
+        newer,
+        conversation,
+        at("2026-11-07T00:00:00Z"),
+        "Host.",
+        &[("ram", "152 GB available", "2026-11-07T00:30:00Z")],
+        "RAM is 152 GB.",
+    );
+    first.apply(&change, at("2026-11-07T01:00:00Z")).await?;
+    first.release().await?;
+    let ram = seen
+        .facts
+        .iter()
+        .find(|fact| fact.attribute == "ram")
+        .ok_or("ram on the page")?;
+    let mut stale = session_rewrite(
+        later,
+        conversation,
+        at("2026-11-09T00:00:00Z"),
+        "Host.",
+        &[("gpus", "8", "2026-11-09T00:30:00Z")],
+        "Added GPUs.",
+    );
+    stale.facts = changed_from(
+        &seen.facts,
+        vec![
+            fact(later, conversation, "ram", &ram.value, ram.as_of),
+            fact(later, conversation, "gpus", "8", at("2026-11-09T00:30:00Z")),
+        ],
+    );
+    second.apply(&stale, at("2026-11-09T01:00:00Z")).await?;
+    second.release().await?;
+    let current: Vec<(String, String)> =
+        facts_as_of(&memory.claims(TopicId::from_uuid(entity)).await?, None)
+            .into_iter()
+            .map(|state| {
+                (
+                    state.key.as_str().to_owned(),
+                    state.value.as_str().to_owned(),
+                )
+            })
+            .collect();
+    assert_eq!(
+        current,
+        [
+            ("gpus".to_owned(), "8".to_owned()),
+            ("ram".to_owned(), "152 GB available".to_owned()),
+        ],
+        "a rewrite that read the page before another one landed keeps that change"
+    );
+    Ok(())
 }
 
 async fn rewrite_case(pool: PgPool) -> TestResult {
@@ -462,6 +541,7 @@ fn session_rewrite(
     sentence: &str,
 ) -> StoredRewrite {
     StoredRewrite {
+        seen: None,
         summary: summary_text.to_owned(),
         article: "Lead.".to_owned(),
         facts: facts
@@ -545,6 +625,7 @@ fn rewrite_body(
         ));
     }
     StoredRewrite {
+        seen: None,
         summary: "GPU host.".to_owned(),
         article: "Lead.".to_owned(),
         facts,
