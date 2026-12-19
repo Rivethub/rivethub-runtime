@@ -2346,3 +2346,57 @@ async fn rls_writes_on_topic_and_summary_children_require_owner(pool: PgPool) ->
 
     Ok(())
 }
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn a_search_forked_from_another_persons_connections_still_finds_its_own_rows(
+    pool: PgPool,
+) -> TestResult {
+    let (store, _) = seed(&pool).await?;
+    store
+        .capture_batch(
+            &batch(
+                THIRD,
+                "deploy v2 notes for the staging gate and its rollback plan",
+            ),
+            &CaptureOptions::owned_by(&Owner::new("alice".to_owned())?),
+        )
+        .await?;
+    let probe = crate::common::probe_with(&pool, PgPoolOptions::new().max_connections(16)).await?;
+    let memory = PostgresMemory::new(probe.clone());
+    let search = kernel::memory::SearchQuery {
+        since: None,
+        before: None,
+        window: None,
+        expand: None,
+        synthesize: None,
+        text: "deploy:v2".to_owned(),
+        mode: kernel::memory::SearchMode::Hybrid,
+        scope: kernel::memory::MemoryScope::Both,
+        agent: None,
+        role: None,
+        exclude_roles: Vec::new(),
+        tool_name: None,
+        tag: None,
+        limit: kernel::memory::Limit::clamped(Some(10), 20, 1..=50),
+    };
+    let owners = Scope::Viewer(viewer("alice")?);
+    let members = Scope::Viewer(viewer("bob")?);
+    let ids = |hits: &[memory_postgres::search::MemorySearchHit]| {
+        hits.iter().map(|hit| hit.id.clone()).collect::<Vec<_>>()
+    };
+    let expected = ids(&owners
+        .clone()
+        .run(memory.search_outcome_for(&search))
+        .await?
+        .hits);
+    assert!(!expected.is_empty(), "alice finds her own session");
+    for _ in 0..5 {
+        members.clone().run(crate::common::warm(&probe, 8)).await?;
+        let found = owners
+            .clone()
+            .run(memory.search_outcome_for(&search))
+            .await?;
+        assert_eq!(ids(&found.hits), expected);
+    }
+    Ok(())
+}

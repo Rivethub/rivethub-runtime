@@ -1,9 +1,11 @@
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::sync::Arc;
 
 use kernel::memory::MemoryScope;
 use parking_lot::Mutex;
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::pool::PoolConnection;
+use sqlx::{Connection as _, PgConnection, Postgres, Transaction};
+use tokio::sync::OwnedSemaphorePermit;
 
 use crate::error::Error;
 use crate::search::{ArmKind, ArmRow, SearchOptions, SearchRead, TagFilter};
@@ -11,7 +13,7 @@ use crate::search_literal::Patience;
 use crate::search_sql::ArmContext;
 
 const MAX_FORKS: usize = 3;
-const FORK_WAIT: Duration = Duration::from_millis(250);
+const FORK_LOCK_WAIT: &str = "100ms";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Half {
@@ -137,71 +139,231 @@ impl SearchRead<'_> {
         units: &[Unit],
         inputs: &Inputs<'_>,
     ) -> Result<Ran, Error> {
-        let mut forks = self
-            .forks(units.len().saturating_sub(1).min(MAX_FORKS))
-            .await?;
         let memory = self.memory;
-        let queue = Mutex::new(units.iter().copied().collect::<VecDeque<_>>());
-        let queue = &queue;
-        let lanes = std::iter::once(&mut *self.tx).chain(forks.iter_mut().map(|fork| &mut **fork));
-        let ran = futures::future::join_all(lanes.map(|conn| async move {
-            let mut ran = Vec::new();
-            loop {
-                let Some(unit) = queue.lock().pop_front() else {
-                    break;
-                };
-                ran.push((unit, run_unit(conn, memory, unit, inputs).await));
-            }
-            ran
-        }))
-        .await;
-        for fork in forks {
-            fork.rollback()
-                .await
-                .map_err(|source| Error::operation("search fork", source))?;
-        }
-        Ok(Ran(ran.into_iter().flatten().collect()))
+        let queue = Queue::new(units);
+        let (setup, claimed) = self
+            .forks(units.len().saturating_sub(1).min(MAX_FORKS))
+            .await?
+            .map_or((None, Vec::new()), |(setup, claimed)| {
+                (Some(setup), claimed)
+            });
+        let forks: Vec<_> = claimed
+            .into_iter()
+            .filter_map(|fork| Some(fork_lane(memory, setup.as_ref()?, &queue, inputs, fork)))
+            .collect();
+        let (exported, forked) = futures::join!(
+            exporter_lane(&mut self.tx, memory, &queue, inputs),
+            futures::future::join_all(forks),
+        );
+        let mut ran = exported?;
+        ran.extend(forked.into_iter().flatten());
+        ran.extend(exporter_lane(&mut self.tx, memory, &queue, inputs).await?);
+        Ok(Ran(ran))
     }
 
-    async fn forks(&mut self, wanted: usize) -> Result<Vec<Transaction<'static, Postgres>>, Error> {
-        let pool = &self.memory.pool;
-        let spare = || pool.num_idle() > 0 || pool.size() < pool.options().get_max_connections();
-        if wanted == 0 || !spare() {
-            return Ok(Vec::new());
+    async fn forks(&mut self, wanted: usize) -> Result<Option<(ForkSetup, Vec<Fork>)>, Error> {
+        let claimed = self.memory.claim_forks(wanted);
+        if claimed.is_empty() {
+            return Ok(None);
         }
-        let (snapshot, now): (String, String) =
-            sqlx::query_as("SELECT pg_export_snapshot(), now()::text")
-                .fetch_one(&mut *self.tx)
-                .await
-                .map_err(|source| Error::operation("search snapshot", source))?;
+        match self.fork_setup().await {
+            Ok(Some(setup)) => Ok(Some((setup, claimed))),
+            other => {
+                drop(claimed);
+                other.map(|_| None)
+            }
+        }
+    }
+
+    async fn fork_setup(&mut self) -> Result<Option<ForkSetup>, Error> {
+        let (snapshot, settings): (Option<String>, Vec<String>) = sqlx::query_as(
+            "SELECT CASE WHEN pg_is_in_recovery() THEN NULL ELSE pg_export_snapshot() END,
+                    ARRAY[now()::text,
+                          coalesce(current_setting('rh.principal', true), ''),
+                          coalesce(current_setting('rh.spaces', true), ''),
+                          coalesce(current_setting('rh.maintenance', true), ''),
+                          current_setting('statement_timeout'),
+                          current_setting('jit')]",
+        )
+        .fetch_one(&mut *self.tx)
+        .await
+        .map_err(|source| Error::operation("search snapshot", source))?;
+        let Some(snapshot) = snapshot else {
+            return Ok(None);
+        };
         if !snapshot.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
             return Err(Error::protocol(format!(
                 "the search snapshot id {snapshot} is not a snapshot id"
             )));
         }
-        let begin = format!(
-            "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '{snapshot}'; \
-             SELECT set_config('rh.search_now', '{}', true)",
-            now.replace('\'', "''")
-        );
-        let mut forks = Vec::with_capacity(wanted);
-        while forks.len() < wanted && spare() {
-            let opened = tokio::time::timeout(
-                FORK_WAIT,
-                pool.begin_with(sqlx::AssertSqlSafe(begin.clone())),
-            )
-            .await;
-            match opened {
-                Ok(Ok(fork)) => forks.push(fork),
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "a search fork failed; the rest of the search runs on fewer connections");
-                    break;
-                }
-                Err(_) => break,
+        Ok(Some(ForkSetup { snapshot, settings }))
+    }
+}
+
+impl crate::PostgresMemory {
+    fn claim_forks(&self, wanted: usize) -> Vec<Fork> {
+        let mut forks = Vec::new();
+        let mut cold = Vec::new();
+        for _ in 0..wanted {
+            let Ok(permit) = Arc::clone(&self.search_forks).try_acquire_owned() else {
+                break;
+            };
+            match self.pool.try_acquire() {
+                Some(conn) => forks.push(Fork {
+                    conn,
+                    _permit: permit,
+                }),
+                None => cold.push(permit),
             }
         }
-        Ok(forks)
+        self.warm_for_forks(cold);
+        forks
     }
+
+    fn warm_for_forks(&self, permits: Vec<OwnedSemaphorePermit>) {
+        let free = (self.pool.options().get_max_connections() as usize)
+            .saturating_sub(self.pool.size() as usize);
+        if permits.is_empty() || free < permits.len() {
+            return;
+        }
+        let pool = self.pool.clone();
+        tokio::spawn(async move {
+            let opened = futures::future::join_all(permits.iter().map(|_| pool.acquire())).await;
+            drop(opened);
+            drop(permits);
+        });
+    }
+}
+
+struct Fork {
+    conn: PoolConnection<Postgres>,
+    _permit: OwnedSemaphorePermit,
+}
+
+struct ForkSetup {
+    snapshot: String,
+    settings: Vec<String>,
+}
+
+impl ForkSetup {
+    async fn begin<'c>(
+        &self,
+        conn: &'c mut PgConnection,
+    ) -> Result<Transaction<'c, Postgres>, sqlx::Error> {
+        let mut fork = conn
+            .begin_with(sqlx::AssertSqlSafe(format!(
+                "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '{}'",
+                self.snapshot
+            )))
+            .await?;
+        sqlx::query(
+            "SELECT set_config(name, value, true)
+               FROM unnest(ARRAY['rh.search_now', 'rh.principal', 'rh.spaces', 'rh.maintenance',
+                                 'statement_timeout', 'jit', 'lock_timeout'],
+                           $1::text[] || $2::text) AS setting(name, value)",
+        )
+        .bind(&self.settings)
+        .bind(FORK_LOCK_WAIT)
+        .execute(&mut *fork)
+        .await?;
+        Ok(fork)
+    }
+}
+
+struct Queue {
+    pending: Mutex<Pending>,
+}
+
+struct Pending {
+    shared: VecDeque<Unit>,
+    handed_back: Vec<Unit>,
+}
+
+impl Queue {
+    fn new(units: &[Unit]) -> Self {
+        Self {
+            pending: Mutex::new(Pending {
+                shared: units.iter().copied().collect(),
+                handed_back: Vec::new(),
+            }),
+        }
+    }
+
+    fn next_shared(&self) -> Option<Unit> {
+        self.pending.lock().shared.pop_front()
+    }
+
+    fn next_for_exporter(&self) -> Option<Unit> {
+        let mut pending = self.pending.lock();
+        pending
+            .handed_back
+            .pop()
+            .or_else(|| pending.shared.pop_front())
+    }
+
+    fn hand_back(&self, unit: Unit) {
+        self.pending.lock().handed_back.push(unit);
+    }
+
+    fn abandon(&self) {
+        self.pending.lock().shared.clear();
+    }
+}
+
+pub(crate) type Contained = Result<Vec<ArmRow>, Error>;
+type Found = Vec<(Unit, Contained)>;
+
+async fn exporter_lane(
+    conn: &mut PgConnection,
+    memory: &crate::PostgresMemory,
+    queue: &Queue,
+    inputs: &Inputs<'_>,
+) -> Result<Found, Error> {
+    let mut ran = Vec::new();
+    while let Some(unit) = queue.next_for_exporter() {
+        match run_unit(conn, memory, unit, inputs).await {
+            Ok(found) => ran.push((unit, found)),
+            Err(error) => {
+                queue.abandon();
+                return Err(error);
+            }
+        }
+    }
+    Ok(ran)
+}
+
+async fn fork_lane(
+    memory: &crate::PostgresMemory,
+    setup: &ForkSetup,
+    queue: &Queue,
+    inputs: &Inputs<'_>,
+    mut fork: Fork,
+) -> Found {
+    let mut tx = match setup.begin(&mut fork.conn).await {
+        Ok(tx) => tx,
+        Err(error) => {
+            tracing::debug!(%error, "a search fork did not open; the search runs on fewer connections");
+            return Vec::new();
+        }
+    };
+    let mut ran = Vec::new();
+    while let Some(unit) = queue.next_shared() {
+        let error = match run_unit(&mut tx, memory, unit, inputs).await {
+            Ok(Err(error)) if !error.timed_out() => error,
+            Ok(found) => {
+                ran.push((unit, found));
+                continue;
+            }
+            Err(error) => error,
+        };
+        tracing::debug!(%error, "a search fork failed; its part runs on the search connection");
+        queue.hand_back(unit);
+        break;
+    }
+    if let Err(error) = tx.rollback().await {
+        tracing::debug!(%error, "a search fork did not roll back cleanly");
+    }
+    ran
 }
 
 async fn run_unit(
@@ -209,7 +371,7 @@ async fn run_unit(
     memory: &crate::PostgresMemory,
     unit: Unit,
     inputs: &Inputs<'_>,
-) -> Result<Vec<ArmRow>, Error> {
+) -> Result<Contained, Error> {
     match unit {
         Unit::Lexical {
             kind,
@@ -225,14 +387,16 @@ async fn run_unit(
         }
         Unit::Vector { half, ef_search } => {
             let Some(vector) = inputs.query else {
-                return Ok(Vec::new());
+                return Ok(Ok(Vec::new()));
             };
             let context = ArmContext {
                 options: inputs.options,
                 tag_filter: inputs.tag_filter,
                 patience: Patience::Asked,
             };
-            crate::search_vector::vector_half(conn, memory, &context, vector, ef_search, half).await
+            crate::search_vector::vector_half(conn, memory, &context, vector, ef_search, half)
+                .await
+                .map(Ok)
         }
     }
 }

@@ -114,6 +114,7 @@ pub struct PostgresMemory {
     backfills: std::sync::Arc<backfills::Backfills>,
     summaries_written: tokio::sync::broadcast::Sender<kernel::memory::WrittenSummary>,
     missing: MissingModels,
+    search_forks: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -123,10 +124,12 @@ pub struct MissingModels {
 }
 
 const SUMMARY_WRITTEN_BUFFER: usize = 256;
+const SEARCH_FORK_SHARE: usize = 4;
 
 impl PostgresMemory {
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
+        let search_forks = pool.options().get_max_connections() as usize / SEARCH_FORK_SHARE;
         Self {
             own_weight: 1.25,
             wiki_directory: None,
@@ -139,6 +142,7 @@ impl PostgresMemory {
             backfills: std::sync::Arc::default(),
             summaries_written: tokio::sync::broadcast::channel(SUMMARY_WRITTEN_BUFFER).0,
             missing: MissingModels::default(),
+            search_forks: std::sync::Arc::new(tokio::sync::Semaphore::new(search_forks)),
         }
     }
 

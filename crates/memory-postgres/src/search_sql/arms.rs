@@ -48,9 +48,11 @@ pub(crate) async fn lexical_half(
     kind: ArmKind,
     half: Half,
     query_vector: Option<&[f32]>,
-) -> Result<Vec<ArmRow>, Error> {
+) -> Result<crate::search_lanes::Contained, Error> {
     if !matches!(kind, ArmKind::Trigram | ArmKind::Regex) {
-        return half_rows(conn, context, kind, half, query_vector).await;
+        return half_rows(conn, context, kind, half, query_vector)
+            .await
+            .map(Ok);
     }
     let mut savepoint = conn
         .begin()
@@ -60,13 +62,13 @@ pub(crate) async fn lexical_half(
         .bind(context.patience.statement_timeout())
         .execute(&mut *savepoint)
         .await
-        .map_err(|source| Error::operation("search", source))?;
+        .map_err(|source| Error::operation("search savepoint", source))?;
     let found = half_rows(&mut savepoint, context, kind, half, query_vector).await;
     savepoint
         .rollback()
         .await
         .map_err(|source| Error::operation("search savepoint", source))?;
-    found
+    Ok(found)
 }
 
 async fn half_rows(
