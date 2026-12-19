@@ -93,7 +93,11 @@ const CLAIM_SQL: &str = "INSERT INTO rh_entity_fact_claims
              $12)
      ON CONFLICT (fact_id, summary_id) WHERE summary_id IS NOT NULL DO UPDATE
         SET value = EXCLUDED.value, evidence = EXCLUDED.evidence, at = EXCLUDED.at,
-            recorded_at = EXCLUDED.recorded_at, settled = EXCLUDED.settled";
+            recorded_at = CASE
+                WHEN (rh_entity_fact_claims.value, rh_entity_fact_claims.at)
+                     = (EXCLUDED.value, EXCLUDED.at) THEN rh_entity_fact_claims.recorded_at
+                ELSE EXCLUDED.recorded_at END,
+            settled = EXCLUDED.settled";
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct ClaimRow {
@@ -242,19 +246,6 @@ const CURRENT_SQL: &str = "WITH named AS (
             ORDER BY c.at, c.recorded_at, c.id LIMIT 1
        ) run";
 
-const PRIOR_SQL: &str = "SELECT q.ord,
-            EXISTS (SELECT 1
-                      FROM rh_entity_facts f JOIN rh_entity_fact_claims c ON c.fact_id = f.id
-                     WHERE f.topic_id = $1 AND f.key = q.key AND c.summary_id = q.summary) AS own,
-            (SELECT c.value
-               FROM rh_entity_facts f JOIN rh_entity_fact_claims c ON c.fact_id = f.id
-              WHERE f.topic_id = $1 AND f.key = q.key
-                AND c.summary_id IS DISTINCT FROM q.summary AND c.at <= q.at
-              ORDER BY c.at DESC, c.recorded_at DESC, c.id DESC LIMIT 1) AS prior
-       FROM unnest($2::text[], $3::uuid[], $4::timestamptz[])
-            WITH ORDINALITY AS q(key, summary, at, ord)
-      ORDER BY q.ord";
-
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct CurrentValue {
     #[sqlx(rename = "topic_id")]
@@ -280,41 +271,6 @@ pub(crate) async fn current_values<'e>(
         .map_err(failed("current facts"))?;
     rows.sort_by(|left, right| left.topic.cmp(&right.topic).then(left.key.cmp(&right.key)));
     Ok(rows)
-}
-
-#[derive(Debug, sqlx::FromRow)]
-pub(crate) struct Prior {
-    pub(crate) own: bool,
-    pub(crate) prior: Option<String>,
-}
-
-impl Prior {
-    pub(crate) fn wants(&self, value: &str) -> bool {
-        self.own || self.prior.as_deref() != Some(value)
-    }
-}
-
-pub(crate) async fn priors(
-    conn: &mut PgConnection,
-    entity: Uuid,
-    wanted: &[(&str, Uuid, Timestamp)],
-) -> Result<Vec<Prior>, FactError> {
-    let keys: Vec<&str> = wanted.iter().map(|(key, _, _)| *key).collect();
-    let summaries: Vec<Uuid> = wanted.iter().map(|(_, summary, _)| *summary).collect();
-    let times: Vec<Timestamp> = wanted.iter().map(|(_, _, at)| *at).collect();
-    sqlx::query_as::<_, (i64, bool, Option<String>)>(PRIOR_SQL)
-        .bind(entity)
-        .bind(keys)
-        .bind(summaries)
-        .bind(crate::time::BindTime::bind_time(times.as_slice()))
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(failed("fact priors"))
-        .map(|rows| {
-            rows.into_iter()
-                .map(|(_, own, prior)| Prior { own, prior })
-                .collect()
-        })
 }
 
 #[derive(sqlx::FromRow)]

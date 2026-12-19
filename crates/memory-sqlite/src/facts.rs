@@ -215,7 +215,11 @@ pub(crate) fn insert(conn: &Connection, claim: &NewClaim) -> Result<(), FactErro
                                  WHERE s.id = ?7), ?12), ?13)
          ON CONFLICT (fact_id, summary_id) WHERE summary_id IS NOT NULL DO UPDATE
             SET value = excluded.value, evidence = excluded.evidence, at = excluded.at,
-                recorded_at = excluded.recorded_at, settled = excluded.settled",
+                recorded_at = CASE
+                    WHEN rh_entity_fact_claims.value = excluded.value
+                         AND rh_instant(rh_entity_fact_claims.at) = rh_instant(excluded.at)
+                    THEN rh_entity_fact_claims.recorded_at ELSE excluded.recorded_at END,
+                settled = excluded.settled",
         params![
             Uuid::new_v4().to_string(),
             fact,

@@ -2,9 +2,14 @@
 
 use jiff::SignedDuration;
 use jiff::Timestamp;
+use kernel::facts::FactChange;
 use kernel::facts::FactStore;
 use kernel::facts::facts_as_of;
+use kernel::facts::timeline;
+use kernel::owner::Owner;
+use kernel::review::fact_reviews;
 use kernel::tenancy::Scope;
+use kernel::tenancy::Viewer;
 use kernel::topics::TopicId;
 use kernel::wiki::entity_pass::EntityStore;
 use kernel::wiki::entity_pass::FactState;
@@ -15,10 +20,12 @@ use memory_postgres::time::PgTimestamp;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::common;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[sqlx::test(migrator = "migrate::POSTGRES")]
-async fn a_rewrite_claims_a_fact_only_when_its_value_starts_or_changes(pool: PgPool) -> TestResult {
+async fn a_rewrite_claims_the_first_and_latest_of_each_run(pool: PgPool) -> TestResult {
     Scope::Maintenance.run(restatement_case(pool)).await
 }
 
@@ -28,10 +35,52 @@ async fn the_builder_reads_the_same_current_facts_as_the_full_history(pool: PgPo
 }
 
 #[sqlx::test(migrator = "migrate::POSTGRES")]
-async fn pruning_keeps_first_values_and_changes_and_removes_only_repeats(
+async fn pruning_keeps_run_ends_and_removes_only_repeats_in_batches(pool: PgPool) -> TestResult {
+    Scope::Maintenance.run(prune_case(pool)).await
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn a_late_value_inside_a_run_leaves_the_run_value_current(pool: PgPool) -> TestResult {
+    Scope::Maintenance.run(late_case(pool, false)).await
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn a_late_value_inside_a_pruned_run_leaves_the_run_value_current(pool: PgPool) -> TestResult {
+    Scope::Maintenance.run(late_case(pool, true)).await
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn a_restatement_stays_for_every_reader_who_can_see_it(pool: PgPool) -> TestResult {
+    readers_case(pool).await
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn a_session_shared_with_a_space_links_its_entities_for_the_space(
     pool: PgPool,
 ) -> TestResult {
-    Scope::Maintenance.run(prune_case(pool)).await
+    shared_link_case(pool).await
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn a_claim_that_dates_its_session_link_stays(pool: PgPool) -> TestResult {
+    Scope::Maintenance.run(link_case(pool)).await
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn a_dispute_closes_as_before_once_the_run_is_a_day_past_the_other_value(
+    pool: PgPool,
+) -> TestResult {
+    Scope::Maintenance.run(dispute_case(pool)).await
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn review_versions_survive_the_prune(pool: PgPool) -> TestResult {
+    Scope::Maintenance.run(review_case(pool)).await
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn replaying_a_claim_at_a_tied_time_keeps_the_current_value(pool: PgPool) -> TestResult {
+    Scope::Maintenance.run(replay_case(pool)).await
 }
 
 async fn restatement_case(pool: PgPool) -> TestResult {
@@ -39,52 +88,40 @@ async fn restatement_case(pool: PgPool) -> TestResult {
     let directory = tempfile::tempdir()?;
     let memory =
         PostgresMemory::new(pool.clone()).with_wiki_directory(directory.path().to_path_buf());
-    let said = [
-        ("8 GB", "8 GB"),
-        ("8 GB", "8 GB"),
-        ("16 GB", "8 GB"),
-        ("16 GB", "8 GB"),
-        ("8 GB", "8 GB"),
-    ];
-    let mut sessions = Vec::new();
-    for (day, (ram, disk)) in (1_i64..).zip(said) {
-        let session_at = hour(day * 24);
-        let (summary, conversation) = seed_session(&pool, &format!("s{day}"), session_at).await?;
-        seed_seen(&pool, entity, summary, session_at).await?;
-        let body = rewrite(
-            summary,
-            conversation,
-            session_at,
-            &[("ram", ram, session_at), ("disk", disk, hour(24))],
-        );
-        apply(&memory, entity, &body).await?;
-        sessions.push((summary, conversation, session_at));
+    let said = ["8 GB", "8 GB", "8 GB", "16 GB", "16 GB", "16 GB", "8 GB"];
+    for (day, ram) in (1_i64..).zip(said) {
+        let at = hour(day * 24);
+        say(
+            &memory,
+            &pool,
+            entity,
+            at,
+            &[("ram", ram, at), ("disk", "1 TB", hour(24))],
+        )
+        .await?;
     }
     assert_eq!(
-        values(&pool, entity, "ram").await?,
-        ["8 GB", "16 GB", "8 GB"],
-        "only the first value and each change are claimed"
+        claimed(&pool, entity, "ram").await?,
+        [
+            "8 GB on day 1",
+            "8 GB on day 3",
+            "16 GB on day 4",
+            "16 GB on day 6",
+            "8 GB on day 7"
+        ],
+        "each run keeps its first and its latest claim"
     );
     assert_eq!(
-        values(&pool, entity, "disk").await?,
-        ["8 GB"],
-        "a carried fact with its first time adds nothing"
-    );
-    let (third, conversation, third_at) = *sessions.get(2).ok_or("third session")?;
-    let again = rewrite(third, conversation, third_at, &[("ram", "32 GB", third_at)]);
-    apply(&memory, entity, &again).await?;
-    assert_eq!(
-        values(&pool, entity, "ram").await?,
-        ["8 GB", "32 GB", "8 GB"],
-        "a rerun summary replaces its own claim"
+        claimed(&pool, entity, "disk").await?.len(),
+        7,
+        "each session's carried claim is the earliest time it links to the entity, so it stays"
     );
     let state = facts_as_of(&memory.claims(TopicId::from_uuid(entity)).await?, None);
     let ram = state
         .iter()
         .find(|fact| fact.key.as_str() == "ram")
         .ok_or("ram")?;
-    assert_eq!(ram.value.as_str(), "8 GB");
-    assert_eq!(ram.since, hour(5 * 24));
+    assert_eq!((ram.value.as_str(), ram.since), ("8 GB", hour(7 * 24)));
     let linked = memory
         .session_links()
         .await?
@@ -92,7 +129,7 @@ async fn restatement_case(pool: PgPool) -> TestResult {
         .filter(|link| link.entity == TopicId::from_uuid(entity))
         .count();
     assert_eq!(
-        linked, 5,
+        linked, 7,
         "every session that touched the entity stays linked"
     );
     Ok(())
@@ -163,31 +200,40 @@ async fn prune_case(pool: PgPool) -> TestResult {
     let entity = seed_entity(&pool).await?;
     let ram = seed_fact(&pool, entity, "ram").await?;
     let os = seed_fact(&pool, entity, "os").await?;
+    let day = 24;
     let mut kept = Vec::new();
-    kept.push(writer(&pool, ram, "8 GB", hour(1), hour(1)).await?);
-    writer(&pool, ram, "8 GB", hour(2), hour(2)).await?;
-    writer(&pool, ram, "8 GB", hour(1), hour(9)).await?;
-    kept.push(writer(&pool, ram, "16 GB", hour(3), hour(3)).await?);
-    writer(&pool, ram, "16 GB", hour(4), hour(4)).await?;
-    kept.push(writer(&pool, ram, "8 GB", hour(5), hour(5)).await?);
-    kept.push(writer(&pool, os, "debian", hour(1), hour(1)).await?);
-    kept.push(you(&pool, os, "debian", false, hour(2)).await?);
-    writer(&pool, os, "debian", hour(3), hour(3)).await?;
+    kept.push(writer(&pool, ram, "8 GB", hour(0), hour(1)).await?);
+    writer(&pool, ram, "8 GB", hour(day), hour(2)).await?;
+    writer(&pool, ram, "8 GB", hour(day + 1), hour(3)).await?;
+    kept.push(writer(&pool, ram, "8 GB", hour(2 * day), hour(4)).await?);
+    kept.push(writer(&pool, ram, "16 GB", hour(4 * day), hour(5)).await?);
+    writer(&pool, ram, "16 GB", hour(5 * day), hour(6)).await?;
+    kept.push(writer(&pool, ram, "16 GB", hour(6 * day), hour(7)).await?);
+    kept.push(writer(&pool, ram, "8 GB", hour(8 * day), hour(8)).await?);
+    kept.push(writer(&pool, os, "debian", hour(0), hour(1)).await?);
+    kept.push(you(&pool, os, "debian", false, hour(day)).await?);
+    writer(&pool, os, "debian", hour(2 * day), hour(2 * day)).await?;
+    kept.push(writer(&pool, os, "debian", hour(3 * day), hour(3 * day)).await?);
     let memory = PostgresMemory::new(pool.clone());
     let topic = TopicId::from_uuid(entity);
-    let before = facts_as_of(&memory.claims(topic).await?, None);
+    let before = memory.claims(topic).await?;
     let counted = memory.fact_repeats().await?;
     assert_eq!(
-        (counted.claims, counted.repeats, counted.removed),
-        (9, 4, 0)
+        (counted.claims(), counted.repeats(), counted.removed),
+        (12, 4, 0)
     );
     assert_eq!(
         memory.claims(topic).await?.len(),
-        9,
+        12,
         "counting removes nothing"
     );
-    let pruned = memory.prune_fact_repeats().await?;
-    assert_eq!((pruned.claims, pruned.repeats, pruned.removed), (9, 4, 4));
+    let pruned = memory.prune_fact_repeats_by(1).await?;
+    assert_eq!(
+        (pruned.claims(), pruned.repeats(), pruned.removed),
+        (12, 4, 4),
+        "one claim per batch prunes the same claims"
+    );
+    assert_eq!((pruned.private.claims, pruned.shared.claims), (11, 1));
     let mut left: Vec<Uuid> = sqlx::query_scalar(
         "SELECT c.id FROM rh_entity_fact_claims c JOIN rh_entity_facts f ON f.id = c.fact_id
           WHERE f.topic_id = $1",
@@ -198,25 +244,356 @@ async fn prune_case(pool: PgPool) -> TestResult {
     left.sort();
     kept.sort();
     assert_eq!(left, kept);
-    let after = facts_as_of(&memory.claims(topic).await?, None);
-    let shape = |states: &[kernel::facts::FactState]| {
-        states
-            .iter()
-            .map(|state| {
-                (
-                    state.key.clone(),
-                    state.value.clone(),
-                    state.since,
-                    state.pinned,
-                    state.previous.clone(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(shape(&after), shape(&before));
+    let after = memory.claims(topic).await?;
+    assert_eq!(shown(&after), shown(&before));
+    assert_eq!(timeline(&after, None), timeline(&before, None));
     let again = memory.prune_fact_repeats().await?;
-    assert_eq!((again.claims, again.repeats, again.removed), (5, 0, 0));
+    assert_eq!(
+        (again.claims(), again.repeats(), again.removed),
+        (8, 0, 0),
+        "a second prune finds nothing"
+    );
     Ok(())
+}
+
+async fn late_case(pool: PgPool, pruned: bool) -> TestResult {
+    let entity = seed_entity(&pool).await?;
+    let directory = tempfile::tempdir()?;
+    let memory =
+        PostgresMemory::new(pool.clone()).with_wiki_directory(directory.path().to_path_buf());
+    let (monday, tuesday, wednesday) = (hour(24), hour(48), hour(72));
+    if pruned {
+        let role = seed_fact(&pool, entity, "role").await?;
+        writer(&pool, role, "db", monday, hour(1)).await?;
+        writer(&pool, role, "db", tuesday, hour(2)).await?;
+        writer(&pool, role, "db", wednesday, hour(3)).await?;
+        memory.prune_fact_repeats().await?;
+    } else {
+        say(&memory, &pool, entity, monday, &[("role", "db", monday)]).await?;
+        say(
+            &memory,
+            &pool,
+            entity,
+            wednesday,
+            &[("role", "db", wednesday)],
+        )
+        .await?;
+    }
+    let late = tuesday + SignedDuration::from_hours(12);
+    say(&memory, &pool, entity, late, &[("role", "compute", late)]).await?;
+    let claims = memory.claims(TopicId::from_uuid(entity)).await?;
+    let state = facts_as_of(&claims, None);
+    assert_eq!(
+        state.first().map(|fact| (fact.value.as_str(), fact.since)),
+        Some(("db", wednesday)),
+        "the run's latest claim keeps its value current"
+    );
+    assert_eq!(became(&claims), ["db", "compute", "db"]);
+    Ok(())
+}
+
+async fn readers_case(pool: PgPool) -> TestResult {
+    let entity = seed_open_entity(&pool).await?;
+    let role = seed_fact(&pool, entity, "role").await?;
+    let day = 24;
+    writer_as(&pool, role, "db", hour(0), "phil", "private").await?;
+    writer_as(&pool, role, "db", hour(day), "coco", "private").await?;
+    writer_as(&pool, role, "db", hour(2 * day), "phil", "crew").await?;
+    writer_as(&pool, role, "db", hour(3 * day), "phil", "private").await?;
+    writer_as(&pool, role, "db", hour(4 * day), "phil", "private").await?;
+    let probe = PostgresMemory::new(common::probe(&pool).await?);
+    let topic = TopicId::from_uuid(entity);
+    let mut seen = Vec::new();
+    for reader in ["phil", "coco", "dana"] {
+        seen.push(read_as(&probe, reader, topic).await?);
+    }
+    let pruned = Scope::Maintenance
+        .run(PostgresMemory::new(pool.clone()).prune_fact_repeats())
+        .await?;
+    assert_eq!(
+        pruned.removed, 1,
+        "only phil's private restatement inside the run goes"
+    );
+    for (reader, before) in ["phil", "coco", "dana"].into_iter().zip(seen) {
+        assert_eq!(
+            read_as(&probe, reader, topic).await?,
+            before,
+            "{reader} sees what they saw"
+        );
+    }
+    assert_eq!(
+        read_as(&probe, "coco", topic)
+            .await?
+            .first()
+            .map(String::as_str),
+        Some(format!("db since {}", hour(24)).as_str()),
+        "coco keeps their own restatement of phil's value"
+    );
+    assert_eq!(
+        read_as(&probe, "dana", topic)
+            .await?
+            .first()
+            .map(String::as_str),
+        Some(format!("db since {}", hour(2 * day)).as_str()),
+        "dana keeps the restatement shared with the crew"
+    );
+    Ok(())
+}
+
+async fn shared_link_case(pool: PgPool) -> TestResult {
+    let entity = seed_open_entity(&pool).await?;
+    let (summary, _) = seed_session_as(&pool, "seen", hour(24), "coco", "crew").await?;
+    sqlx::query(
+        "INSERT INTO rh_entity_type_seen (entity_id, summary_id, type_name, observed_at, owner_user_id)
+         VALUES ($1, $2, 'host', $3, 'coco')",
+    )
+    .bind(entity)
+    .bind(summary)
+    .bind(PgTimestamp::from(hour(24)))
+    .execute(&pool)
+    .await?;
+    let probe = PostgresMemory::new(common::probe(&pool).await?);
+    let crew = vec![kernel::tenancy::SpaceId::new("crew".to_owned())?];
+    let dana = Scope::Viewer(Viewer::new(Owner::new("dana".to_owned())?, crew));
+    let links = dana.run(probe.session_links()).await?;
+    assert_eq!(
+        links
+            .iter()
+            .filter(|link| link.entity == TopicId::from_uuid(entity))
+            .count(),
+        1,
+        "a crew member sees the entity's link to coco's crew session"
+    );
+    Ok(())
+}
+
+async fn link_case(pool: PgPool) -> TestResult {
+    let entity = seed_entity(&pool).await?;
+    let role = seed_fact(&pool, entity, "role").await?;
+    let day = 24;
+    writer(&pool, role, "db", hour(0), hour(1)).await?;
+    let dated = writer(&pool, role, "db", hour(day), hour(2)).await?;
+    writer(&pool, role, "db", hour(2 * day), hour(3)).await?;
+    sqlx::query(
+        "UPDATE rh_entity_type_seen t SET observed_at = $2
+           FROM rh_entity_fact_claims c WHERE c.id = $1 AND t.summary_id = c.summary_id",
+    )
+    .bind(dated)
+    .bind(PgTimestamp::from(hour(5 * day)))
+    .execute(&pool)
+    .await?;
+    let memory = PostgresMemory::new(pool.clone());
+    let links = |links: Vec<kernel::facts::SessionLink>| -> Vec<(String, Timestamp)> {
+        let mut links: Vec<_> = links
+            .into_iter()
+            .map(|link| (link.session.as_str().to_owned(), link.at))
+            .collect();
+        links.sort();
+        links
+    };
+    let before = links(memory.session_links().await?);
+    let pruned = memory.prune_fact_repeats().await?;
+    assert_eq!(
+        pruned.removed, 0,
+        "the restatement is its session's first sign of the entity"
+    );
+    assert_eq!(links(memory.session_links().await?), before);
+    sqlx::query("UPDATE rh_entity_type_seen SET observed_at = $1")
+        .bind(PgTimestamp::from(hour(0)))
+        .execute(&pool)
+        .await?;
+    let pruned = memory.prune_fact_repeats().await?;
+    assert_eq!(
+        pruned.removed, 1,
+        "once a type observation dates the link, the repeat goes"
+    );
+    Ok(())
+}
+
+async fn dispute_case(pool: PgPool) -> TestResult {
+    let entity = seed_entity(&pool).await?;
+    let directory = tempfile::tempdir()?;
+    let memory =
+        PostgresMemory::new(pool.clone()).with_wiki_directory(directory.path().to_path_buf());
+    say(
+        &memory,
+        &pool,
+        entity,
+        hour(0),
+        &[("role", "compute", hour(0))],
+    )
+    .await?;
+    for at in [hour(12), hour(30), hour(40)] {
+        say(&memory, &pool, entity, at, &[("role", "db", at)]).await?;
+    }
+    let topic = TopicId::from_uuid(entity);
+    let state = facts_as_of(&memory.claims(topic).await?, None);
+    assert_eq!(
+        state.first().map(|fact| fact.candidates.len()),
+        Some(0),
+        "the newest db claim is more than a day past compute, so the dispute is closed"
+    );
+    let open = memory.review_claims().await?;
+    memory.prune_fact_repeats().await?;
+    assert_eq!(memory.review_claims().await?, open);
+    let after = facts_as_of(&memory.claims(topic).await?, None);
+    assert_eq!(after.first().map(|fact| fact.candidates.len()), Some(0));
+    let disputed = timeline(&memory.claims(topic).await?, None)
+        .into_iter()
+        .filter(|event| matches!(event.change, FactChange::Disputed { .. }))
+        .count();
+    assert_eq!(
+        disputed, 1,
+        "the dispute while db was new stays on the timeline"
+    );
+    Ok(())
+}
+
+async fn review_case(pool: PgPool) -> TestResult {
+    let entity = seed_entity(&pool).await?;
+    let role = seed_fact(&pool, entity, "role").await?;
+    writer(&pool, role, "db", hour(0), hour(1)).await?;
+    writer(&pool, role, "db", hour(2), hour(9)).await?;
+    writer(&pool, role, "db", hour(4), hour(3)).await?;
+    writer(&pool, role, "db", hour(40), hour(4)).await?;
+    writer(&pool, role, "compute", hour(50), hour(5)).await?;
+    let memory = PostgresMemory::new(pool.clone());
+    let keys = |claims: Vec<(TopicId, kernel::facts::Claim)>| -> Vec<String> {
+        let claims: Vec<kernel::facts::Claim> =
+            claims.into_iter().map(|(_, claim)| claim).collect();
+        fact_reviews(&claims, hour(60))
+            .into_iter()
+            .map(|review| format!("{:?}", review.key))
+            .collect()
+    };
+    let before = keys(memory.review_claims().await?);
+    assert_eq!(
+        before.len(),
+        1,
+        "compute against db within a day is a conflict"
+    );
+    let pruned = memory.prune_fact_repeats().await?;
+    assert_eq!(pruned.removed, 1, "only the restatement at hour 4 goes");
+    assert_eq!(
+        keys(memory.review_claims().await?),
+        before,
+        "the review mark still matches"
+    );
+    Ok(())
+}
+
+async fn replay_case(pool: PgPool) -> TestResult {
+    let entity = seed_entity(&pool).await?;
+    let directory = tempfile::tempdir()?;
+    let memory =
+        PostgresMemory::new(pool.clone()).with_wiki_directory(directory.path().to_path_buf());
+    let at = hour(24);
+    let (first, conversation) = seed_session(&pool, "first", at).await?;
+    seed_seen(&pool, entity, first, at).await?;
+    let replayed = rewrite(first, conversation, at, &[("role", "db", at)]);
+    apply(&memory, entity, &replayed).await?;
+    say(&memory, &pool, entity, at, &[("role", "compute", at)]).await?;
+    let topic = TopicId::from_uuid(entity);
+    let current = |claims: &[kernel::facts::Claim]| {
+        facts_as_of(claims, None)
+            .first()
+            .map(|fact| fact.value.as_str().to_owned())
+    };
+    assert_eq!(
+        current(&memory.claims(topic).await?).as_deref(),
+        Some("compute")
+    );
+    apply(&memory, entity, &replayed).await?;
+    assert_eq!(
+        current(&memory.claims(topic).await?).as_deref(),
+        Some("compute"),
+        "replaying the same claim keeps its place"
+    );
+    let corrected = rewrite(first, conversation, at, &[("role", "storage", at)]);
+    apply(&memory, entity, &corrected).await?;
+    assert_eq!(
+        current(&memory.claims(topic).await?).as_deref(),
+        Some("storage"),
+        "a corrected value is newer"
+    );
+    Ok(())
+}
+
+async fn say(
+    memory: &PostgresMemory,
+    pool: &PgPool,
+    entity: Uuid,
+    at: Timestamp,
+    facts: &[(&str, &str, Timestamp)],
+) -> TestResult {
+    let (summary, conversation) = seed_session(pool, "said", at).await?;
+    seed_seen(pool, entity, summary, at).await?;
+    apply(memory, entity, &rewrite(summary, conversation, at, facts)).await
+}
+
+fn shown(claims: &[kernel::facts::Claim]) -> Vec<String> {
+    facts_as_of(claims, None)
+        .into_iter()
+        .map(|state| {
+            format!(
+                "{} since {} pinned {} previous {:?} candidates {:?}",
+                state.value.as_str(),
+                state.since,
+                state.pinned,
+                state.previous,
+                state.candidates
+            )
+        })
+        .collect()
+}
+
+fn became(claims: &[kernel::facts::Claim]) -> Vec<String> {
+    timeline(claims, None)
+        .into_iter()
+        .rev()
+        .filter_map(|event| match event.change {
+            FactChange::Became { value, .. } => Some(value.as_str().to_owned()),
+            FactChange::Pinned { .. } | FactChange::Disputed { .. } => None,
+        })
+        .collect()
+}
+
+async fn read_as(
+    memory: &PostgresMemory,
+    reader: &str,
+    topic: TopicId,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let crew = vec![kernel::tenancy::SpaceId::new("crew".to_owned())?];
+    let viewer = Scope::Viewer(Viewer::new(Owner::new(reader.to_owned())?, crew));
+    let claims = viewer.run(memory.claims(topic)).await?;
+    Ok(facts_as_of(&claims, None)
+        .into_iter()
+        .map(|state| format!("{} since {}", state.value.as_str(), state.since))
+        .chain(
+            timeline(&claims, None)
+                .into_iter()
+                .map(|event| format!("{event:?}")),
+        )
+        .collect())
+}
+
+async fn claimed(pool: &PgPool, entity: Uuid, key: &str) -> Result<Vec<String>, sqlx::Error> {
+    let rows: Vec<(String, PgTimestamp)> = sqlx::query_as(
+        "SELECT c.value, c.at FROM rh_entity_fact_claims c JOIN rh_entity_facts f ON f.id = c.fact_id
+          WHERE f.topic_id = $1 AND f.key = $2
+          ORDER BY c.at, c.recorded_at, c.id",
+    )
+    .bind(entity)
+    .bind(key)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(value, at)| {
+            let day = at.to_jiff().duration_since(hour(0)).as_hours() / 24;
+            format!("{value} on day {day}")
+        })
+        .collect())
 }
 
 async fn apply(
@@ -260,18 +637,6 @@ fn rewrite(
     }
 }
 
-async fn values(pool: &PgPool, entity: Uuid, key: &str) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT c.value FROM rh_entity_fact_claims c JOIN rh_entity_facts f ON f.id = c.fact_id
-          WHERE f.topic_id = $1 AND f.key = $2
-          ORDER BY c.at, c.recorded_at, c.id",
-    )
-    .bind(entity)
-    .bind(key)
-    .fetch_all(pool)
-    .await
-}
-
 async fn seed_entity(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
     let mut tx = deferred(pool).await?;
@@ -293,21 +658,38 @@ async fn seed_session(
     name: &str,
     start: Timestamp,
 ) -> Result<(Uuid, Uuid), sqlx::Error> {
+    seed_session_as(pool, name, start, "owner", "private").await
+}
+
+async fn seed_session_as(
+    pool: &PgPool,
+    name: &str,
+    start: Timestamp,
+    owner: &str,
+    visibility: &str,
+) -> Result<(Uuid, Uuid), sqlx::Error> {
     let mut tx = deferred(pool).await?;
     let conversation: Uuid = sqlx::query_scalar(
         "INSERT INTO rh_conversations (session_key, agent, channel, title, owner_user_id)
-         VALUES ($1, 'rivet', 'cli', 'repeats', 'owner') RETURNING id",
+         VALUES ($1, 'rivet', 'cli', 'repeats', $2) RETURNING id",
     )
     .bind(format!("claude-code:repeats-{name}-{}", Uuid::new_v4()))
+    .bind(owner)
     .fetch_one(&mut *tx)
     .await?;
+    sqlx::query("UPDATE rh_conversations SET visibility = $2 WHERE id = $1")
+        .bind(conversation)
+        .bind(visibility)
+        .execute(&mut *tx)
+        .await?;
     let summary = sqlx::query_scalar(
         "INSERT INTO rh_summaries (conversation_id, content, kind, earliest_at, latest_at, owner_user_id)
-         VALUES ($1, 'leaf', 'leaf', $2, $3, 'owner') RETURNING id",
+         VALUES ($1, 'leaf', 'leaf', $2, $3, $4) RETURNING id",
     )
     .bind(conversation)
     .bind(PgTimestamp::from(start))
     .bind(PgTimestamp::from(start + SignedDuration::from_hours(1)))
+    .bind(owner)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -332,6 +714,26 @@ async fn seed_seen(
     .map(drop)
 }
 
+async fn seed_open_entity(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    let mut tx = deferred(pool).await?;
+    sqlx::query(
+        "INSERT INTO rh_topics (id, kind, slug, name, created_at, updated_at, owner_user_id)
+         VALUES ($1, 'entity', $2, 'tinbox', $3, $3, 'phil')",
+    )
+    .bind(id)
+    .bind(format!("tinbox-{id}"))
+    .bind(PgTimestamp::from(hour(0)))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE rh_topics SET visibility = 'crew' WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
 async fn seed_fact(pool: &PgPool, entity: Uuid, key: &str) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
     sqlx::query(
@@ -353,13 +755,35 @@ async fn writer(
     at: Timestamp,
     recorded_at: Timestamp,
 ) -> Result<Uuid, sqlx::Error> {
-    let (summary, _) = seed_session(pool, "claim", at).await?;
+    claim_as(pool, fact, value, (at, recorded_at), "owner", "private").await
+}
+
+async fn writer_as(
+    pool: &PgPool,
+    fact: Uuid,
+    value: &str,
+    at: Timestamp,
+    owner: &str,
+    visibility: &str,
+) -> Result<Uuid, sqlx::Error> {
+    claim_as(pool, fact, value, (at, at), owner, visibility).await
+}
+
+async fn claim_as(
+    pool: &PgPool,
+    fact: Uuid,
+    value: &str,
+    (at, recorded_at): (Timestamp, Timestamp),
+    owner: &str,
+    visibility: &str,
+) -> Result<Uuid, sqlx::Error> {
+    let (summary, _) = seed_session_as(pool, "claim", at, owner, visibility).await?;
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO rh_entity_fact_claims
             (id, fact_id, value, actor, pinned, session_id, summary_id, at, recorded_at,
              owner_user_id, settled)
-         SELECT $1, $2, $3, 'wiki-writer', false, c.session_key, s.id, $5, $6, 'owner', true
+         SELECT $1, $2, $3, 'wiki-writer', false, c.session_key, s.id, $5, $6, $7, true
            FROM rh_summaries s JOIN rh_conversations c ON c.id = s.conversation_id
           WHERE s.id = $4",
     )
@@ -369,6 +793,17 @@ async fn writer(
     .bind(summary)
     .bind(PgTimestamp::from(at))
     .bind(PgTimestamp::from(recorded_at))
+    .bind(owner)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO rh_entity_type_seen (entity_id, summary_id, type_name, observed_at, owner_user_id)
+         SELECT f.topic_id, $2, 'host', $3, $4 FROM rh_entity_facts f WHERE f.id = $1",
+    )
+    .bind(fact)
+    .bind(summary)
+    .bind(PgTimestamp::from(at))
+    .bind(owner)
     .execute(pool)
     .await?;
     Ok(id)

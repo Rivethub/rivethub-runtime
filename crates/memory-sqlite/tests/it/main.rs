@@ -14,6 +14,7 @@ mod close;
 mod conversion_backfill;
 mod digest;
 mod embed_store;
+mod fact_repeats;
 mod flagged_ledger;
 mod import;
 mod local_ports;
