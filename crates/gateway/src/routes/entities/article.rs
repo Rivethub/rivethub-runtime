@@ -57,7 +57,14 @@ pub(super) async fn build(
         .into_iter()
         .filter(|line| as_of.is_none_or(|cut| line.at <= cut))
         .collect();
-    let own = sessions_of(&claims);
+    let links: Vec<SessionLink> = facts
+        .session_links()
+        .await
+        .map_err(map::error)?
+        .into_iter()
+        .filter(|link| as_of.is_none_or(|cut| link.at <= cut))
+        .collect();
+    let own = sessions_of(entity, &claims, &links);
     let mut named = own.clone();
     for line in &written {
         if let Some(session) = &line.session
@@ -71,17 +78,6 @@ pub(super) async fn build(
     let found: Vec<FactSession> = resolved
         .into_iter()
         .filter(|session| own.iter().any(|id| id == &session.session))
-        .collect();
-    let links: Vec<SessionLink> = facts
-        .session_links()
-        .await
-        .map_err(map::error)?
-        .into_iter()
-        .filter(|link| link.entity != entity.id)
-        .chain(own.iter().map(|session| SessionLink {
-            entity: entity.id,
-            session: session.clone(),
-        }))
         .collect();
     let sessions = rows(gateway, viewer, found).await?;
     Ok(EntityArticle {
@@ -137,10 +133,16 @@ pub(super) async fn titles(gateway: &Gateway, states: &[FactState]) -> Result<Ti
     Ok(Titles::of(&found))
 }
 
-fn sessions_of(claims: &[Claim]) -> Vec<SessionKey> {
+fn sessions_of(entity: &Topic, claims: &[Claim], links: &[SessionLink]) -> Vec<SessionKey> {
     let sessions: BTreeSet<SessionKey> = claims
         .iter()
         .filter_map(|claim| claim.said.session().cloned())
+        .chain(
+            links
+                .iter()
+                .filter(|link| link.entity == entity.id)
+                .map(|link| link.session.clone()),
+        )
         .collect();
     sessions.into_iter().collect()
 }

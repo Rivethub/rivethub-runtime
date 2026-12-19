@@ -60,11 +60,16 @@ const REVIEW_CLAIMS_SQL: &str = "WITH named AS (
        JOIN rh_entity_fact_claims c ON c.fact_id = n.id
       ORDER BY n.topic_id, c.at, c.recorded_at, c.id";
 
-const LINKS_SQL: &str = "SELECT DISTINCT f.topic_id, c.session_id
+const LINKS_SQL: &str = "SELECT f.topic_id, c.session_id, c.at
        FROM rh_entity_fact_claims c
        JOIN rh_entity_facts f ON f.id = c.fact_id
       WHERE c.session_id IS NOT NULL
-      ORDER BY f.topic_id, c.session_id";
+     UNION ALL
+     SELECT t.entity_id, rh_session_key(v.channel, v.session_key), t.observed_at
+       FROM rh_entity_type_seen t
+       JOIN ros_summaries s ON s.id = t.summary_id
+       JOIN ros_conversations v ON v.id = s.conversation_id
+      WHERE v.session_key <> ''";
 
 const SESSION_SQL: &str = "SELECT (SELECT c.title FROM ros_conversations c
                    WHERE c.session_key IN (SELECT value FROM json_each(?1)) AND c.title IS NOT NULL
@@ -369,21 +374,38 @@ impl FactStore for SqliteStore {
                 .and_then(|mut statement| {
                     statement
                         .query_map([], |row| {
-                            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, String>(2)?,
+                            ))
                         })?
                         .collect::<rusqlite::Result<Vec<_>>>()
                 })
                 .map_err(failed("fact links"))?;
-            rows.into_iter()
-                .map(|(entity, session)| {
-                    Ok(SessionLink {
-                        entity: TopicId::from_str(&entity)
-                            .map_err(|error| invalid("fact entity", error))?,
-                        session: SessionKey::from_str(&session)
-                            .map_err(|error| invalid("fact session", error))?,
-                    })
+            let mut earliest: std::collections::BTreeMap<(TopicId, SessionKey), Timestamp> =
+                std::collections::BTreeMap::new();
+            for (entity, session, at) in rows {
+                #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
+                let Ok(session) = SessionKey::from_str(&session) else {
+                    continue;
+                };
+                let entity =
+                    TopicId::from_str(&entity).map_err(|error| invalid("fact entity", error))?;
+                let at = time::stored(&at, "fact link time").map_err(unavailable)?;
+                earliest
+                    .entry((entity, session))
+                    .and_modify(|seen| *seen = (*seen).min(at))
+                    .or_insert(at);
+            }
+            Ok(earliest
+                .into_iter()
+                .map(|((entity, session), at)| SessionLink {
+                    entity,
+                    session,
+                    at,
                 })
-                .collect()
+                .collect())
         })
         .await
     }

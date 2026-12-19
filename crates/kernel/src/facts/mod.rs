@@ -98,6 +98,7 @@ pub struct Claim {
 pub struct SessionLink {
     pub entity: TopicId,
     pub session: SessionKey,
+    pub at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

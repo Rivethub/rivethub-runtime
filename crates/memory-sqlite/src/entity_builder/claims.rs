@@ -75,7 +75,7 @@ pub(super) fn assert_snapshot(
                 slot.insert(session(conn, fact.summary_id)?)
             }
         };
-        if same(conn, entity, &key, session, &value)? {
+        if !wanted(conn, entity, &key, fact, &value)? {
             continue;
         }
         facts::insert(
@@ -99,26 +99,33 @@ pub(super) fn assert_snapshot(
     Ok(())
 }
 
-fn same(
+fn wanted(
     conn: &Connection,
     entity: Uuid,
     key: &FactKey,
-    session: &SessionKey,
+    fact: &PreparedFact,
     value: &FactValue,
 ) -> Result<bool, EntityStoreError> {
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM rh_entity_fact_claims c
-         JOIN rh_entity_facts f ON f.id = c.fact_id
-         WHERE f.topic_id = ?1 AND f.key = ?2 AND c.session_id = ?3 AND c.value = ?4)",
-        params![
-            entity.to_string(),
-            key.as_str(),
-            session.as_str(),
-            value.as_str()
-        ],
-        |row| row.get(0),
-    )
-    .map_err(query)
+    let (own, prior): (bool, Option<String>) = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM rh_entity_fact_claims c
+                    JOIN rh_entity_facts f ON f.id = c.fact_id
+                   WHERE f.topic_id = ?1 AND f.key = ?2 AND c.summary_id = ?3),
+                    (SELECT c.value FROM rh_entity_fact_claims c
+                    JOIN rh_entity_facts f ON f.id = c.fact_id
+                   WHERE f.topic_id = ?1 AND f.key = ?2
+                     AND c.summary_id IS NOT ?3 AND c.at <= ?4
+                   ORDER BY c.at DESC, c.recorded_at DESC, c.id DESC LIMIT 1)",
+            params![
+                entity.to_string(),
+                key.as_str(),
+                fact.summary_id.to_string(),
+                crate::time::stamp(fact.as_of)
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(query)?;
+    Ok(own || prior.as_deref() != Some(value.as_str()))
 }
 
 fn session(conn: &Connection, summary: Uuid) -> Result<SessionKey, EntityStoreError> {

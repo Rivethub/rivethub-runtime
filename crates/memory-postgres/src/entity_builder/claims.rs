@@ -6,7 +6,6 @@ use kernel::facts::FactKey;
 use kernel::facts::FactValue;
 use kernel::facts::NewClaim;
 use kernel::facts::Said;
-use kernel::facts::facts_as_of;
 use kernel::owner::Owner;
 use kernel::topics::TopicId;
 use kernel::wiki::entity_pass::EntityStoreError;
@@ -31,29 +30,36 @@ pub(super) async fn current_facts(
     conn: &mut PgConnection,
     entity: Uuid,
 ) -> Result<CurrentFacts, EntityStoreError> {
-    let claims = facts::claims_on(conn, entity).await.map_err(fact_error)?;
-    Ok(from_claims(&claims))
+    let values = facts::current_values(&mut *conn, &[entity])
+        .await
+        .map_err(fact_error)?;
+    let fixed = values
+        .iter()
+        .filter(|value| value.pinned)
+        .map(|value| value.key.clone())
+        .collect();
+    let facts = values
+        .into_iter()
+        .map(|value| LiveFact {
+            attribute: value.key,
+            value: value.value,
+            as_of: value.since,
+            status: FactStatus::Current,
+        })
+        .collect();
+    Ok(CurrentFacts { facts, fixed })
 }
 
 pub(super) async fn known_facts(
     pool: &sqlx::PgPool,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, Vec<KnownFact>>, EntityStoreError> {
-    let rows = facts::claims_for(pool, ids).await.map_err(fact_error)?;
-    let mut grouped: HashMap<Uuid, Vec<_>> = HashMap::new();
-    for (topic, claim) in rows {
-        grouped.entry(topic).or_default().push(claim);
-    }
-    let mut facts = HashMap::new();
-    for (topic, claims) in grouped {
-        let current = facts_as_of(&claims, None)
-            .into_iter()
-            .map(|state| KnownFact {
-                attribute: state.key.as_str().to_owned(),
-                value: state.value.as_str().to_owned(),
-            })
-            .collect();
-        facts.insert(topic, current);
+    let mut facts: HashMap<Uuid, Vec<KnownFact>> = HashMap::new();
+    for value in facts::current_values(pool, ids).await.map_err(fact_error)? {
+        facts.entry(value.topic).or_default().push(KnownFact {
+            attribute: value.key,
+            value: value.value,
+        });
     }
     Ok(facts)
 }
@@ -62,20 +68,19 @@ pub(super) async fn latest_values(
     pool: &sqlx::PgPool,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, String>, EntityStoreError> {
-    let rows = facts::claims_for(pool, ids).await.map_err(fact_error)?;
-    let mut grouped: HashMap<Uuid, Vec<_>> = HashMap::new();
-    for (topic, claim) in rows {
-        grouped.entry(topic).or_default().push(claim);
-    }
-    let mut latest = HashMap::new();
-    for (topic, claims) in grouped {
-        let mut states = facts_as_of(&claims, None);
-        states.sort_by(|left, right| right.since.cmp(&left.since).then(left.key.cmp(&right.key)));
-        if let Some(state) = states.into_iter().next() {
-            latest.insert(topic, state.value.as_str().to_owned());
+    let mut latest: HashMap<Uuid, facts::CurrentValue> = HashMap::new();
+    for value in facts::current_values(pool, ids).await.map_err(fact_error)? {
+        if latest
+            .get(&value.topic)
+            .is_none_or(|held| value.since > held.since)
+        {
+            latest.insert(value.topic, value);
         }
     }
-    Ok(latest)
+    Ok(latest
+        .into_iter()
+        .map(|(topic, value)| (topic, value.value))
+        .collect())
 }
 
 pub(super) async fn assert_snapshot(
@@ -92,7 +97,7 @@ pub(super) async fn assert_snapshot(
     #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
     let by = Owner::new(owner.to_owned()).ok();
     let now = Timestamp::now();
-    let mut sessions: HashMap<Uuid, SessionKey> = HashMap::new();
+    let mut planned = Vec::new();
     for fact in snapshot {
         #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
         let Ok(key) = FactKey::new(&fact.attribute) else {
@@ -102,6 +107,20 @@ pub(super) async fn assert_snapshot(
         let Some(value) = clipped_value(&fact.value) else {
             continue;
         };
+        planned.push((key, value, fact));
+    }
+    let wanted: Vec<_> = planned
+        .iter()
+        .map(|(key, _, fact)| (key.as_str(), fact.summary_id, fact.as_of))
+        .collect();
+    let priors = facts::priors(&mut *tx, entity, &wanted)
+        .await
+        .map_err(fact_error)?;
+    let mut sessions: HashMap<Uuid, SessionKey> = HashMap::new();
+    for ((key, value, fact), prior) in planned.into_iter().zip(priors) {
+        if !prior.wants(value.as_str()) {
+            continue;
+        }
         let session = if let Some(session) = sessions.get(&fact.summary_id) {
             session.clone()
         } else {
@@ -109,9 +128,6 @@ pub(super) async fn assert_snapshot(
             sessions.insert(fact.summary_id, session.clone());
             session
         };
-        if same_claim(tx, entity, key.as_str(), session.as_str(), value.as_str()).await? {
-            continue;
-        }
         let claim = NewClaim {
             entity: TopicId::from_uuid(entity),
             key,
@@ -130,52 +146,6 @@ pub(super) async fn assert_snapshot(
             .map_err(fact_error)?;
     }
     Ok(())
-}
-
-fn from_claims(claims: &[kernel::facts::Claim]) -> CurrentFacts {
-    let states = facts_as_of(claims, None);
-    let fixed = states
-        .iter()
-        .filter(|state| state.pinned)
-        .map(|state| state.key.as_str().to_owned())
-        .collect();
-    let facts = states
-        .into_iter()
-        .map(|state| LiveFact {
-            attribute: state.key.as_str().to_owned(),
-            value: state.value.as_str().to_owned(),
-            as_of: state.since,
-            status: FactStatus::Current,
-        })
-        .collect();
-    CurrentFacts { facts, fixed }
-}
-
-async fn same_claim(
-    conn: &mut PgConnection,
-    entity: Uuid,
-    key: &str,
-    session: &str,
-    value: &str,
-) -> Result<bool, EntityStoreError> {
-    let found: Option<i32> = sqlx::query_scalar(
-        "SELECT 1
-           FROM rh_entity_fact_claims c
-           JOIN rh_entity_facts f ON f.id = c.fact_id
-          WHERE f.topic_id = $1
-            AND f.key = $2
-            AND c.session_id = $3
-            AND c.value = $4
-          LIMIT 1",
-    )
-    .bind(entity)
-    .bind(key)
-    .bind(session)
-    .bind(value)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(query_error)?;
-    Ok(found.is_some())
 }
 
 async fn session_for(
