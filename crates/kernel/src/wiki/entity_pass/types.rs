@@ -463,6 +463,8 @@ pub enum EntityStoreError {
     Missing(Uuid),
     #[error("entity slug is taken: {0}")]
     SlugTaken(String),
+    #[error("entity {0} changed while it was rewritten")]
+    Changed(Uuid),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
