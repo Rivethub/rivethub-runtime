@@ -688,6 +688,61 @@ async fn one_rewrite_limit_bounds_model_calls_across_concurrent_sessions() {
     }
 }
 
+#[tokio::test]
+async fn same_entity_rewrites_serialize_without_holding_a_rewrite_permit() {
+    let two = RewriteLimit::from_config(&rewrite_config(2)).expect("two rewrites");
+    let store = RetryStore::new(Uuid::nil());
+    let provider = PeakModel::default();
+    let queue = FakeJobQueue::default();
+    let mut settings = MatcherSettings::default();
+    settings.embed_url.clear();
+    let cancel = CancellationToken::new();
+    let env = EntityBuilderEnv {
+        store: &store,
+        provider: &provider,
+        queue: &queue,
+        model: "thinkingcap-flash-next",
+        settings: &settings,
+        rewrite: &two,
+        now: stamp(),
+        cancel: &cancel,
+    };
+    let leaf = host_leaf();
+    let hot_a = vec![named_entity(Uuid::from_u128(1), "hotbox")];
+    let hot_b = vec![named_entity(Uuid::from_u128(2), "hotbox2")];
+    let other = vec![named_entity(Uuid::from_u128(3), "otherbox")];
+    let msg_a = vec![said_line("hotbox is up")];
+    let msg_b = vec![said_line("hotbox2 is up")];
+    let msg_o = vec![said_line("otherbox is up")];
+    let (a, b, c) = tokio::join!(
+        rewrite_touched(&env, std::slice::from_ref(&leaf), &msg_a, &hot_a),
+        rewrite_touched(&env, std::slice::from_ref(&leaf), &msg_a, &hot_a),
+        rewrite_touched(&env, std::slice::from_ref(&leaf), &msg_a, &hot_a),
+    );
+    assert_eq!(a.expect("first").len(), 1);
+    assert_eq!(b.expect("second").len(), 1);
+    assert_eq!(c.expect("third").len(), 1);
+    assert_eq!(
+        provider.peak.load(Ordering::SeqCst),
+        1,
+        "concurrent sessions on the same entity must run one rewrite at a time"
+    );
+    provider.peak.store(0, Ordering::SeqCst);
+    let (h1, h2, o1) = tokio::join!(
+        rewrite_touched(&env, std::slice::from_ref(&leaf), &msg_b, &hot_b),
+        rewrite_touched(&env, std::slice::from_ref(&leaf), &msg_b, &hot_b),
+        rewrite_touched(&env, std::slice::from_ref(&leaf), &msg_o, &other),
+    );
+    assert_eq!(h1.expect("hot 1").len(), 1);
+    assert_eq!(h2.expect("hot 2").len(), 1);
+    assert_eq!(o1.expect("other").len(), 1);
+    assert_eq!(
+        provider.peak.load(Ordering::SeqCst),
+        2,
+        "waiting on a hot entity must not block another entity from using the remaining permit"
+    );
+}
+
 fn rewrite_config(rewrite_concurrency: u32) -> config::Config {
     config::Config {
         entities: Some(config::EntitiesSection {

@@ -18,10 +18,15 @@ use kernel::wiki::entity_pass::rewrite_schema;
 use kernel::wiki::entity_pass::session_history;
 use kernel::wiki::entity_vocab::VocabEntry;
 use kernel::wiki::entity_vocab::vocabulary;
+use parking_lot::Mutex;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::Weak;
+use tokio::sync::OwnedMutexGuard;
 use tokio::sync::Semaphore;
 use tokio::sync::SemaphorePermit;
+use uuid::Uuid;
 use wire::time::TimestampFormat as _;
 
 use super::super::EntityBuilderEnv;
@@ -45,6 +50,7 @@ const REWRITE_CONCURRENCY_MAX: usize = 64;
 #[derive(Debug, Clone)]
 pub struct RewriteLimit {
     permits: Arc<Semaphore>,
+    entities: Arc<Mutex<HashMap<Uuid, Weak<tokio::sync::Mutex<()>>>>>,
 }
 
 impl RewriteLimit {
@@ -71,7 +77,19 @@ impl RewriteLimit {
     fn with_permits(permits: usize) -> Self {
         Self {
             permits: Arc::new(Semaphore::new(permits)),
+            entities: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    fn entity_lock(&self, id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
+        let mut map = self.entities.lock();
+        if let Some(lock) = map.get(&id).and_then(Weak::upgrade) {
+            return lock;
+        }
+        map.retain(|_, entry| entry.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        map.insert(id, Arc::downgrade(&lock));
+        lock
     }
 }
 
@@ -201,14 +219,28 @@ async fn rewrite_one(
         record_no_evidence(&view.name);
         return Ok(None);
     }
+    let entity_guard = acquire_entity(env, view.id).await?;
     let permit = acquire(env).await?;
     let mut lease = env.store.lease_entity(view.id).await?;
     let outcome = rewrite_open(env, leaves, view, &passages, lease.as_mut(), mention).await;
     let released = lease.release().await.map_err(WorkerError::from);
     drop(permit);
+    drop(entity_guard);
     match (outcome, released) {
         (Ok(page), Ok(())) => Ok(page),
         (Err(error), _) | (Ok(_), Err(error)) => Err(error),
+    }
+}
+
+async fn acquire_entity(
+    env: &EntityBuilderEnv<'_>,
+    id: Uuid,
+) -> Result<OwnedMutexGuard<()>, WorkerError> {
+    let lock = env.rewrite.entity_lock(id);
+    tokio::select! {
+        biased;
+        () = env.cancel.cancelled() => Err(WorkerError::Cancelled),
+        guard = lock.lock_owned() => Ok(guard),
     }
 }
 
