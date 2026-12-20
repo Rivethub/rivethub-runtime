@@ -119,11 +119,6 @@ pub(super) async fn assert_snapshot(
             sessions.entry(fact.summary_id).or_insert(found)
         };
         let dates_link = source.floor.is_none_or(|floor| fact.as_of < floor);
-        source.floor = Some(
-            source
-                .floor
-                .map_or(fact.as_of, |floor| floor.min(fact.as_of)),
-        );
         let (session, spaces) = (source.session.clone(), source.spaces.clone());
         let known = held.entry(key.as_str().to_owned()).or_default();
         if said_before(&known.claims, session.as_str(), value.as_str()) {
@@ -149,6 +144,11 @@ pub(super) async fn assert_snapshot(
             known.claims.push(stated);
             known.summaries.push(fact.summary_id);
         }
+        source.floor = Some(
+            source
+                .floor
+                .map_or(fact.as_of, |floor| floor.min(fact.as_of)),
+        );
         let claim = NewClaim {
             entity: TopicId::from_uuid(entity),
             key,
@@ -166,9 +166,9 @@ pub(super) async fn assert_snapshot(
             .await
             .map_err(fact_error)?;
     }
-    fact_repeats::drop_repeats(&mut *tx, entity, &keys)
+    fact_repeats::drop_repeats(tx, entity, &keys)
         .await
-        .map_err(query_error)?;
+        .map_err(super::error::fence_error)?;
     Ok(())
 }
 

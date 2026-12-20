@@ -30,7 +30,6 @@ use kernel::wiki::entity_pass::TranscriptMessage;
 use kernel::wiki::entity_pass::TypeBrief;
 use kernel::wiki::entity_pass::compact_key;
 use pgvector::HalfVector;
-use sqlx::Connection;
 use sqlx::Postgres;
 use sqlx::Transaction;
 use uuid::Uuid;
@@ -254,16 +253,22 @@ impl EntityStore for PostgresMemory {
         prose: &EntityProse,
         now: Timestamp,
     ) -> Result<PublishOutcome, EntityStoreError> {
-        let mut conn = self.pool.acquire().await.map_err(query_error)?.detach();
-        let home = entity_home(&mut conn, view.id, self.wiki_primary()).await?;
-        let mut tx = conn.begin().await.map_err(query_error)?;
-        lock_view(&mut tx, view).await?;
+        let home = {
+            let mut conn = self.pool.acquire().await.map_err(query_error)?;
+            entity_home(&mut conn, view.id, self.wiki_primary()).await?
+        };
         let directory = self.wiki_home(&home.directory).map_err(store_error)?;
         let mut repository = WikiRepository::new(directory).lock().await?;
-        let published =
-            publish_current_page(&mut tx, &mut repository, view, &home, prose, now).await;
+        let mut tx = match self.pool.begin().await {
+            Ok(tx) => tx,
+            Err(error) => return release_page(repository, Err(query_error(error))).await,
+        };
+        let published = async {
+            lock_view(&mut tx, view).await?;
+            publish_current_page(&mut tx, &mut repository, view, &home, prose, now).await
+        }
+        .await;
         let published = finish_page_write(tx, published).await;
-        drop(conn);
         release_page(repository, published).await
     }
 

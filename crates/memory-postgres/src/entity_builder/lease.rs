@@ -99,10 +99,10 @@ impl EntityLease for PgLease {
                 "entity rewrite has no owner",
             ))));
         }
-        let mut tx = locked(&self.pool, self.id).await?;
-        let mut repository = match WikiRepository::new(self.directory.clone()).lock().await {
-            Ok(repository) => repository,
-            Err(error) => return finish_page_write(tx, Err(error.into())).await,
+        let mut repository = WikiRepository::new(self.directory.clone()).lock().await?;
+        let mut tx = match locked(&self.pool, self.id).await {
+            Ok(tx) => tx,
+            Err(error) => return release_page(repository, Err(error)).await,
         };
         let written = async {
             let inputs: Vec<_> = std::iter::once(body.session_id)
@@ -150,14 +150,19 @@ impl EntityLease for PgLease {
                 "entity mention has no owner",
             ))));
         }
-        let mut tx = locked(&self.pool, self.id).await?;
         let mut repository = if note.history.is_some() {
-            match WikiRepository::new(self.directory.clone()).lock().await {
-                Ok(repository) => Some(repository),
-                Err(error) => return finish_page_write(tx, Err(error.into())).await,
-            }
+            Some(WikiRepository::new(self.directory.clone()).lock().await?)
         } else {
             None
+        };
+        let mut tx = match locked(&self.pool, self.id).await {
+            Ok(tx) => tx,
+            Err(error) => {
+                return match repository {
+                    Some(repository) => release_page(repository, Err(error)).await,
+                    None => Err(error),
+                };
+            }
         };
         let written = async {
             let inputs: Vec<_> = std::iter::once(note.session_id)

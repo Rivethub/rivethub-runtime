@@ -74,7 +74,6 @@ pub(super) fn assert_snapshot(
             }
         };
         let dates_link = floor.is_none_or(|floor| fact.as_of < floor);
-        *floor = Some(floor.map_or(fact.as_of, |floor| floor.min(fact.as_of)));
         let known = held.entry(key.as_str().to_owned()).or_default();
         if said_before(&known.claims, session.as_str(), value.as_str()) {
             continue;
@@ -99,6 +98,7 @@ pub(super) fn assert_snapshot(
             known.claims.push(stated);
             known.summaries.push(fact.summary_id);
         }
+        *floor = Some(floor.map_or(fact.as_of, |floor| floor.min(fact.as_of)));
         facts::insert(
             conn,
             &NewClaim {

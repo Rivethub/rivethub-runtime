@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::collections::HashSet;
 
 use jiff::Timestamp;
@@ -6,10 +8,14 @@ use kernel::facts::Author;
 use kernel::facts::StoredClaim;
 use kernel::wiki::entity_pass::ENTITY_LOCK_CLASS;
 use sqlx::PgConnection;
+use sqlx::Postgres;
+use sqlx::Transaction;
 use uuid::Uuid;
 
 use crate::PostgresMemory;
 use crate::error::Error;
+use crate::summary_replace;
+use crate::summary_replace::FenceError;
 
 pub const PRUNE_BATCH: u64 = 20_000;
 
@@ -37,13 +43,13 @@ const SPACES_SQL: &str =
         AND v.visibility <> 'private'";
 
 const ANCHORS_SQL: &str = "WITH firsts AS (
-         SELECT DISTINCT ON (c.session_id) c.id, c.at, s.conversation_id
+         SELECT DISTINCT ON (c.session_id) c.id, c.at, c.summary_id, s.conversation_id
            FROM rh_entity_fact_claims c JOIN rh_entity_facts f ON f.id = c.fact_id
            LEFT JOIN rh_summaries s ON s.id = c.summary_id
           WHERE f.topic_id = $1 AND c.session_id IS NOT NULL
           ORDER BY c.session_id, c.at, c.recorded_at, c.id
      )
-     SELECT a.id FROM firsts a
+     SELECT a.id, a.summary_id FROM firsts a
       WHERE NOT EXISTS (SELECT 1 FROM rh_entity_type_seen t JOIN rh_summaries o ON o.id = t.summary_id
                          WHERE t.entity_id = $1 AND o.conversation_id = a.conversation_id
                            AND t.observed_at <= a.at)";
@@ -86,6 +92,7 @@ struct HeldRow {
 pub(crate) struct HeldFact {
     pub(crate) claims: Vec<StoredClaim>,
     pub(crate) summaries: Vec<Uuid>,
+    pub(crate) claim_summaries: HashMap<Uuid, Uuid>,
 }
 
 pub(crate) async fn held_claims(
@@ -101,7 +108,10 @@ pub(crate) async fn held_claims(
     let mut held: BTreeMap<String, HeldFact> = BTreeMap::new();
     for row in rows {
         let fact = held.entry(row.key).or_default();
-        fact.summaries.extend(row.summary_id);
+        if let Some(summary_id) = row.summary_id {
+            fact.summaries.push(summary_id);
+            fact.claim_summaries.insert(row.id, summary_id);
+        }
         fact.claims.push(StoredClaim {
             id: row.id,
             value: row.value,
@@ -147,24 +157,100 @@ pub(crate) async fn link_floor(
     Ok(floor.map(jiff_sqlx::Timestamp::to_jiff))
 }
 
-pub(crate) async fn drop_repeats(
-    conn: &mut PgConnection,
-    entity: Uuid,
-    keys: &[&str],
-) -> Result<u64, sqlx::Error> {
-    let mut held = held_claims(conn, entity, keys).await?;
-    let anchors = link_anchors(conn, entity).await?;
-    let gone = linked_repeats(&mut held, &anchors);
-    drop_claims(conn, &gone).await
+struct Anchors {
+    ids: HashSet<Uuid>,
+    summaries: Vec<Uuid>,
 }
 
-async fn link_anchors(conn: &mut PgConnection, entity: Uuid) -> Result<HashSet<Uuid>, sqlx::Error> {
-    Ok(sqlx::query_scalar(ANCHORS_SQL)
+pub(crate) async fn drop_repeats(
+    tx: &mut Transaction<'_, Postgres>,
+    entity: Uuid,
+    keys: &[&str],
+) -> Result<u64, FenceError> {
+    let (_, gone) = fenced_repeats(tx, entity, keys).await?;
+    drop_claims(&mut *tx, &gone)
+        .await
+        .map_err(FenceError::Query)
+}
+
+async fn link_anchors(conn: &mut PgConnection, entity: Uuid) -> Result<Anchors, sqlx::Error> {
+    let rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(ANCHORS_SQL)
         .bind(entity)
         .fetch_all(&mut *conn)
-        .await?
-        .into_iter()
-        .collect())
+        .await?;
+    let mut ids = HashSet::with_capacity(rows.len());
+    let mut summaries = Vec::new();
+    for (id, summary) in rows {
+        ids.insert(id);
+        summaries.extend(summary);
+    }
+    Ok(Anchors { ids, summaries })
+}
+
+fn kept_summaries(
+    held: &BTreeMap<String, HeldFact>,
+    anchors: &Anchors,
+    gone: &[Uuid],
+) -> Vec<Uuid> {
+    let gone: HashSet<&Uuid> = gone.iter().collect();
+    let mut summaries: BTreeSet<Uuid> = anchors.summaries.iter().copied().collect();
+    for fact in held.values() {
+        for claim in &fact.claims {
+            if !gone.contains(&claim.id)
+                && let Some(summary) = fact.claim_summaries.get(&claim.id)
+            {
+                summaries.insert(*summary);
+            }
+        }
+    }
+    summaries.into_iter().collect()
+}
+
+async fn fenced_repeats(
+    tx: &mut Transaction<'_, Postgres>,
+    entity: Uuid,
+    keys: &[&str],
+) -> Result<(BTreeMap<String, HeldFact>, Vec<Uuid>), FenceError> {
+    let mut fenced: HashSet<Uuid> = HashSet::new();
+    let mut held = held_claims(&mut *tx, entity, keys).await?;
+    let mut anchors = link_anchors(&mut *tx, entity).await?;
+    let mut gone = linked_repeats(&mut held, &anchors.ids);
+    let mut last_stale = None;
+    for _ in 0..8 {
+        if gone.is_empty() {
+            return Ok((held, gone));
+        }
+        let missing: Vec<Uuid> = kept_summaries(&held, &anchors, &gone)
+            .into_iter()
+            .filter(|id| !fenced.contains(id))
+            .collect();
+        if missing.is_empty() {
+            return Ok((held, gone));
+        }
+        match summary_replace::shared_visible(tx, &missing).await {
+            Ok(_) => {
+                fenced.extend(missing);
+                last_stale = None;
+            }
+            Err(FenceError::Reference(error)) => {
+                last_stale = Some(error);
+            }
+            Err(FenceError::Query(error)) => return Err(FenceError::Query(error)),
+        }
+        held = held_claims(&mut *tx, entity, keys).await?;
+        anchors = link_anchors(&mut *tx, entity).await?;
+        gone = linked_repeats(&mut held, &anchors.ids);
+    }
+    if gone.is_empty()
+        || kept_summaries(&held, &anchors, &gone)
+            .iter()
+            .all(|id| fenced.contains(id))
+    {
+        return Ok((held, gone));
+    }
+    Err(FenceError::Reference(last_stale.unwrap_or(
+        kernel::memory::summary_reference::SummaryReferenceError::Stale(entity),
+    )))
 }
 
 fn linked_repeats(held: &mut BTreeMap<String, HeldFact>, anchors: &HashSet<Uuid>) -> Vec<Uuid> {
@@ -278,8 +364,12 @@ impl PostgresMemory {
             .await
             .map_err(|source| Error::operation("list facts", source))?;
         let mut found = FactRepeats::default();
-        let mut anchors: Option<(Uuid, HashSet<Uuid>)> = None;
+        let mut anchors: Option<(Uuid, Anchors)> = None;
         for batch in batches(facts, limit) {
+            if apply {
+                found.add(self.prune_batch_apply(&batch).await?);
+                continue;
+            }
             let entity_anchors = match anchors.take() {
                 Some((entity, held)) if entity == batch.entity => held,
                 Some(_) | None => {
@@ -293,28 +383,19 @@ impl PostgresMemory {
                         .map_err(|source| Error::operation("find fact link anchors", source))?
                 }
             };
-            found.add(self.prune_batch(&batch, apply, &entity_anchors).await?);
+            found.add(self.prune_batch_dry(&batch, &entity_anchors.ids).await?);
             anchors = Some((batch.entity, entity_anchors));
         }
         Ok(found)
     }
 
-    async fn prune_batch(
+    async fn prune_batch_dry(
         &self,
         batch: &Batch,
-        apply: bool,
         anchors: &HashSet<Uuid>,
     ) -> Result<FactRepeats, Error> {
         let failed = |source| Error::operation("prune fact repeats", source);
         let mut tx = self.pool.begin().await.map_err(failed)?;
-        if apply {
-            sqlx::query(LOCK_SQL)
-                .bind(ENTITY_LOCK_CLASS)
-                .bind(format!("id:{}", batch.entity))
-                .execute(&mut *tx)
-                .await
-                .map_err(failed)?;
-        }
         let keys: Vec<&str> = batch.keys.iter().map(String::as_str).collect();
         let mut held = held_claims(&mut tx, batch.entity, &keys)
             .await
@@ -322,9 +403,32 @@ impl PostgresMemory {
         let gone = linked_repeats(&mut held, anchors);
         let mut found = FactRepeats::default();
         found.count(&held, &gone);
-        if apply {
-            found.removed = drop_claims(&mut tx, &gone).await.map_err(failed)?;
-        }
+        tx.commit().await.map_err(failed)?;
+        Ok(found)
+    }
+
+    async fn prune_batch_apply(&self, batch: &Batch) -> Result<FactRepeats, Error> {
+        let failed = |source| Error::operation("prune fact repeats", source);
+        let fence_failed = |error| match error {
+            FenceError::Query(source) => failed(source),
+            FenceError::Reference(source) => {
+                failed(sqlx::Error::Io(std::io::Error::other(source.to_string())))
+            }
+        };
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        sqlx::query(LOCK_SQL)
+            .bind(ENTITY_LOCK_CLASS)
+            .bind(format!("id:{}", batch.entity))
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        let keys: Vec<&str> = batch.keys.iter().map(String::as_str).collect();
+        let (held, gone) = fenced_repeats(&mut tx, batch.entity, &keys)
+            .await
+            .map_err(fence_failed)?;
+        let mut found = FactRepeats::default();
+        found.count(&held, &gone);
+        found.removed = drop_claims(&mut tx, &gone).await.map_err(failed)?;
         tx.commit().await.map_err(failed)?;
         Ok(found)
     }

@@ -83,6 +83,16 @@ async fn replaying_a_claim_at_a_tied_time_keeps_the_current_value(pool: PgPool) 
     Scope::Maintenance.run(replay_case(pool)).await
 }
 
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn a_skipped_repeat_does_not_poison_session_link_dating(pool: PgPool) -> TestResult {
+    Scope::Maintenance.run(skipped_floor_case(pool)).await
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn apply_waits_for_wiki_lock_before_checking_out_a_db_connection(pool: PgPool) -> TestResult {
+    Scope::Maintenance.run(lock_order_case(pool)).await
+}
+
 async fn restatement_case(pool: PgPool) -> TestResult {
     let entity = seed_entity(&pool).await?;
     let directory = tempfile::tempdir()?;
@@ -844,4 +854,102 @@ async fn deferred(
 
 fn hour(count: i64) -> Timestamp {
     Timestamp::UNIX_EPOCH + SignedDuration::from_hours(490_000 + count)
+}
+
+async fn skipped_floor_case(pool: PgPool) -> TestResult {
+    let entity = seed_entity(&pool).await?;
+    let directory = tempfile::tempdir()?;
+    let memory =
+        PostgresMemory::new(pool.clone()).with_wiki_directory(directory.path().to_path_buf());
+    say(&memory, &pool, entity, hour(5), &[("k2", "v2", hour(5))]).await?;
+    say(&memory, &pool, entity, hour(25), &[("k2", "v2", hour(25))]).await?;
+    let (later_summary, conv) = seed_session_as(&pool, "s1", hour(20), "owner", "private").await?;
+    let earlier_summary = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO rh_summaries (id, conversation_id, kind, depth, content, message_count,
+                                   earliest_at, latest_at, model, pipeline_version, created_at,
+                                   owner_user_id)
+         VALUES ($1, $2, 'leaf', 0, 'earlier', 1, $3, $3, 'test', 6, $3, 'owner')",
+    )
+    .bind(earlier_summary)
+    .bind(conv)
+    .bind(PgTimestamp::from(hour(10)))
+    .execute(&pool)
+    .await?;
+    apply(
+        &memory,
+        entity,
+        &rewrite(later_summary, conv, hour(20), &[("k1", "v1", hour(20))]),
+    )
+    .await?;
+    apply(
+        &memory,
+        entity,
+        &rewrite(
+            earlier_summary,
+            conv,
+            hour(10),
+            &[("k1", "v1", hour(10)), ("k2", "v2", hour(10))],
+        ),
+    )
+    .await?;
+    let session_key: String =
+        sqlx::query_scalar("SELECT session_key FROM rh_conversations WHERE id = $1")
+            .bind(conv)
+            .fetch_one(&pool)
+            .await?;
+    let link_at = memory
+        .session_links()
+        .await?
+        .into_iter()
+        .find(|link| {
+            link.entity == TopicId::from_uuid(entity) && link.session.as_str() == session_key
+        })
+        .map(|link| link.at);
+    assert_eq!(
+        link_at,
+        Some(hour(10)),
+        "a skipped repeat must not lower the session floor and hide the claim that dates the link"
+    );
+    Ok(())
+}
+
+async fn lock_order_case(pool: PgPool) -> TestResult {
+    let entity = seed_entity(&pool).await?;
+    let directory = tempfile::tempdir()?;
+    let (summary, conv) = seed_session_as(&pool, "lock", hour(10), "owner", "private").await?;
+    let small = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(2))
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
+    let memory =
+        PostgresMemory::new(small.clone()).with_wiki_directory(directory.path().to_path_buf());
+    let mut lease = memory.lease_entity(entity).await?;
+    let (task, released) = {
+        let held =
+            memory_postgres::wiki_writer::WikiRepository::new(directory.path().to_path_buf())
+                .lock()
+                .await?;
+        let body = rewrite(summary, conv, hour(10), &[("ram", "64 GB", hour(10))]);
+        let task = tokio::spawn(Scope::Maintenance.run(async move {
+            let out = lease.apply(&body, hour(10)).await;
+            let released = lease.release().await;
+            out.and(released)
+        }));
+        #[cfg_attr(
+            dylint_lib = "rr_lints",
+            expect(sleep, reason = "let apply block on the wiki repository lock")
+        )]
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let probe: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&small).await?;
+        assert_eq!(
+            probe, 1,
+            "apply must wait for the wiki repository lock before checking out a pool connection"
+        );
+        (task, held.release().await)
+    };
+    released?;
+    task.await??;
+    Ok(())
 }

@@ -114,6 +114,118 @@ async fn replaying_a_claim_at_a_tied_time_keeps_the_current_value() -> TestResul
     Ok(())
 }
 
+#[tokio::test]
+async fn a_skipped_repeat_does_not_poison_session_link_dating() -> TestResult {
+    let opened = open().await?;
+    say(&opened, 1, "k2", "v2", 1).await?;
+    say(&opened, 2, "k2", "v2", 5).await?;
+    let conv: Uuid = "00000000-0000-4000-8000-000000000299".parse()?;
+    let later: Uuid = "00000000-0000-4000-8000-000000000198".parse()?;
+    let earlier: Uuid = "00000000-0000-4000-8000-000000000197".parse()?;
+    seed_conversation(&opened, conv).await?;
+    seed_summary(&opened, conv, later, 4).await?;
+    seed_summary(&opened, conv, earlier, 2).await?;
+    apply_facts(&opened, conv, later, 4, &[("k1", "v1")]).await?;
+    apply_facts(&opened, conv, earlier, 2, &[("k1", "v1"), ("k2", "v2")]).await?;
+    let session = format!("claude-code:{conv}");
+    let link_at = opened
+        .store
+        .session_links()
+        .await?
+        .into_iter()
+        .find(|link| {
+            link.entity == TopicId::from_uuid(opened.entity) && link.session.as_str() == session
+        })
+        .map(|link| link.at);
+    assert_eq!(
+        link_at,
+        Some(day(2)?),
+        "a skipped repeat must not lower the session floor and hide the claim that dates the link"
+    );
+    Ok(())
+}
+
+async fn seed_conversation(opened: &Opened, conv: Uuid) -> TestResult {
+    let created = conv.to_string();
+    opened
+        .store
+        .with_conn(move |conn| {
+            conn.execute(
+                "INSERT INTO ros_conversations
+                    (id, session_key, agent, title, created_at, updated_at, owner_user_id)
+                 VALUES (?1, 'claude-code:' || ?1, 'rivet', 'repeats', '2026-10-10T12:00:00.000Z',
+                         '2026-10-10T12:00:00.000Z', 'owner')",
+                [created],
+            )
+            .map_err(|source| memory_sqlite::SqliteError::Query {
+                operation: "repeat session",
+                source,
+            })?;
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+async fn seed_summary(opened: &Opened, conv: Uuid, id: Uuid, on: u32) -> TestResult {
+    let stamp = day(on)?;
+    opened
+        .store
+        .write_summary(NewSummary {
+            id,
+            conversation_id: conv,
+            kind: SummaryKind::Leaf,
+            depth: 0,
+            content: "Repeat prose.".to_owned(),
+            message_count: 0,
+            earliest_at: stamp,
+            latest_at: stamp,
+            model: "fixture".to_owned(),
+            pipeline_version: 6,
+            created_at: stamp,
+            sources: Vec::new(),
+            child_ids: Vec::new(),
+        })
+        .await?;
+    Ok(())
+}
+
+async fn apply_facts(
+    opened: &Opened,
+    conv: Uuid,
+    summary_id: Uuid,
+    on: u32,
+    facts: &[(&str, &str)],
+) -> TestResult {
+    let when = day(on)?;
+    let body = StoredRewrite {
+        seen: None,
+        summary: "Repeat prose.".to_owned(),
+        article: "Repeat article.".to_owned(),
+        facts: facts
+            .iter()
+            .map(|(attribute, value)| PreparedFact {
+                attribute: (*attribute).to_owned(),
+                value: (*value).to_owned(),
+                as_of: when,
+                status: FactState::Current,
+                summary_id,
+                conversation_id: Some(conv),
+            })
+            .collect(),
+        history: None,
+        owner: testkit::OWNER.to_owned(),
+        session_at: when,
+        session_id: summary_id,
+        evidence: "Repeat.".to_owned(),
+    };
+    let mut lease = opened.store.lease_entity(opened.entity).await?;
+    let applied = lease.apply(&body, when).await;
+    lease.release().await?;
+    applied?;
+    Ok(())
+}
+
 async fn open() -> TestResult<Opened> {
     let dir = tempfile::tempdir()?;
     let database = dir.path().join("memory.sqlite");
