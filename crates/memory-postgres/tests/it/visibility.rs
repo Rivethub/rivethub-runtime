@@ -2346,3 +2346,135 @@ async fn rls_writes_on_topic_and_summary_children_require_owner(pool: PgPool) ->
 
     Ok(())
 }
+
+fn deploy_search() -> kernel::memory::SearchQuery {
+    kernel::memory::SearchQuery {
+        since: None,
+        before: None,
+        window: None,
+        expand: None,
+        synthesize: None,
+        text: "deploy:v2".to_owned(),
+        mode: kernel::memory::SearchMode::Hybrid,
+        scope: kernel::memory::MemoryScope::Both,
+        agent: None,
+        role: None,
+        exclude_roles: Vec::new(),
+        tool_name: None,
+        tag: None,
+        limit: kernel::memory::Limit::clamped(Some(50), 20, 1..=50),
+    }
+}
+
+async fn forked_searches(
+    probe: &PgPool,
+    leftover: &Scope,
+    searcher: &Scope,
+) -> Result<Vec<Vec<memory_postgres::search::MemorySearchHit>>, Box<dyn std::error::Error>> {
+    let mut answers = Vec::new();
+    let mut forked = 0;
+    for _ in 0..crate::common::FORK_ATTEMPTS {
+        leftover.clone().run(crate::common::warm(probe, 8)).await?;
+        let (guard, lines) = testkit::logs::recorded();
+        let found = searcher
+            .clone()
+            .run(PostgresMemory::new(probe.clone()).search_outcome_for(&deploy_search()))
+            .await?;
+        drop(guard);
+        answers.push(found.hits);
+        if crate::common::forked_parts(&lines) > 0 {
+            forked += 1;
+        }
+        if forked == crate::common::FORKED_SEARCHES {
+            return Ok(answers);
+        }
+    }
+    Err(format!("only {forked} searches ran parts on forks").into())
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn a_search_forked_from_another_persons_connections_still_finds_its_own_rows(
+    pool: PgPool,
+) -> TestResult {
+    let (store, _) = seed(&pool).await?;
+    store
+        .capture_batch(
+            &batch(
+                THIRD,
+                "deploy v2 notes for the staging gate and its rollback plan",
+            ),
+            &CaptureOptions::owned_by(&Owner::new("alice".to_owned())?),
+        )
+        .await?;
+    let probe = crate::common::probe_with(&pool, PgPoolOptions::new().max_connections(16)).await?;
+    let owners = Scope::Viewer(viewer("alice")?);
+    let members = Scope::Viewer(viewer("bob")?);
+    let ids = |hits: &[memory_postgres::search::MemorySearchHit]| {
+        hits.iter().map(|hit| hit.id.clone()).collect::<Vec<_>>()
+    };
+    let expected = ids(&owners
+        .clone()
+        .run(PostgresMemory::new(probe.clone()).search_outcome_for(&deploy_search()))
+        .await?
+        .hits);
+    assert!(!expected.is_empty(), "alice finds her own session");
+    for found in forked_searches(&probe, &members, &owners).await? {
+        assert_eq!(ids(&found), expected);
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn a_search_forked_from_wider_connections_sees_only_what_its_viewer_may(
+    pool: PgPool,
+) -> TestResult {
+    let (store, _) = seed(&pool).await?;
+    store
+        .capture_batch(
+            &batch(
+                THIRD,
+                "deploy v2 notes for the staging gate and its rollback plan",
+            ),
+            &CaptureOptions::owned_by(&Owner::new("alice".to_owned())?),
+        )
+        .await?;
+    store
+        .capture_batch(
+            &batch(
+                LATER,
+                "deploy v2 notes for the release checklist and the backup plan bob keeps",
+            ),
+            &CaptureOptions::owned_by(&Owner::new("bob".to_owned())?),
+        )
+        .await?;
+    let probe = crate::common::probe_with(&pool, PgPoolOptions::new().max_connections(16)).await?;
+    let members = Scope::Viewer(viewer("bob")?);
+    let ids = |hits: &[memory_postgres::search::MemorySearchHit]| {
+        hits.iter().map(|hit| hit.id.clone()).collect::<Vec<_>>()
+    };
+    let serial = members
+        .clone()
+        .run(
+            PostgresMemory::new(crate::common::probe(&pool).await?)
+                .search_outcome_for(&deploy_search()),
+        )
+        .await?
+        .hits;
+    assert!(!serial.is_empty(), "bob finds his own session");
+    for leftover in [
+        Scope::Viewer(viewer("alice")?),
+        Scope::Maintenance,
+        Scope::Closed,
+    ] {
+        for found in forked_searches(&probe, &leftover, &members).await? {
+            assert!(
+                found
+                    .iter()
+                    .all(|hit| hit.content.contains("bob") && !hit.content.contains("staging")),
+                "{found:?}"
+            );
+            assert_eq!(ids(&found), ids(&serial));
+        }
+    }
+    Ok(())
+}

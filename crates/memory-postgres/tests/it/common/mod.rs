@@ -55,3 +55,34 @@ pub(crate) async fn seed_entity_leaf(
     .await
     .map(drop)
 }
+
+pub(crate) async fn warm(pool: &PgPool, count: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let held = futures::future::try_join_all((0..count).map(|_| pool.acquire())).await?;
+    drop(held);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while pool.num_idle() < count {
+            #[cfg_attr(
+                dylint_lib = "rr_lints",
+                expect(sleep, reason = "the pool and lock tables have no event to wait on")
+            )]
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+pub(crate) const FORK_ATTEMPTS: usize = 60;
+pub(crate) const FORKED_SEARCHES: usize = 3;
+
+pub(crate) fn forked_parts(lines: &testkit::logs::Lines) -> usize {
+    lines
+        .lock()
+        .iter()
+        .filter_map(|line| {
+            line.strip_prefix("DEBUG a search fork ran ")?
+                .strip_suffix(" parts")
+        })
+        .filter_map(|count| count.parse::<usize>().ok())
+        .sum()
+}
