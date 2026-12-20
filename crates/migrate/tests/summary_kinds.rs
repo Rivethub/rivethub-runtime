@@ -115,8 +115,8 @@ fn legacy_summary_kinds_follow_depth_and_keep_a_backup_of_the_original() -> Test
 }
 
 #[test]
-fn legacy_summary_kind_below_zero_keeps_the_file_and_refuses_a_second_copy() -> TestResult {
-    let (_directory, path) = fresh()?;
+fn legacy_summary_kind_below_zero_preserves_both_attempts_at_a_backup() -> TestResult {
+    let (directory, path) = fresh()?;
     let rows_in = [
         ("below zero", "condensed", -1),
         ("good row", "condensed", 1),
@@ -128,14 +128,39 @@ fn legacy_summary_kind_below_zero_keeps_the_file_and_refuses_a_second_copy() -> 
     }
     assert_eq!(user_version(&path)?, 8);
     assert_eq!(rows(&path)?, before);
-    match migrate::sqlite(&path) {
-        Err(migrate::Error::BackupExists { path: bak }) => {
-            assert_eq!(bak, backup(&path));
-        }
-        other => return Err(format!("expected BackupExists, got {other:?}").into()),
+    let first_backup = backup(&path);
+    let saved = std::fs::read(&first_backup)?;
+    Connection::open(&path)?.execute(
+        "UPDATE ros_summaries SET content = 'updated after the first backup' WHERE content = 'good row'",
+        [],
+    )?;
+    let latest = rows(&path)?;
+    let mut published = None;
+    match migrate::sqlite_with_backup(&path, |path| published = Some(path.to_path_buf())) {
+        Err(migrate::Error::UnmappedSummaryKind) => {}
+        other => return Err(format!("expected UnmappedSummaryKind, got {other:?}").into()),
     }
+    let second_backup = published.ok_or("the retry did not report its backup")?;
+    assert_ne!(second_backup, first_backup);
+    assert_eq!(std::fs::read(&first_backup)?, saved);
     assert_eq!(user_version(&path)?, 8);
-    assert_eq!(rows(&path)?, before);
+    assert_eq!(rows(&path)?, latest);
+
+    for _ in 0..3 {
+        let mut reused = None;
+        match migrate::sqlite_with_backup(&path, |path| reused = Some(path.to_path_buf())) {
+            Err(migrate::Error::UnmappedSummaryKind) => {}
+            other => return Err(format!("expected UnmappedSummaryKind, got {other:?}").into()),
+        }
+        assert_eq!(reused.as_deref(), Some(second_backup.as_path()));
+    }
+    assert!(
+        !directory
+            .path()
+            .join("memory.sqlite.v8.3.bak")
+            .try_exists()?
+    );
+    assert_eq!(rows(&second_backup)?, latest);
     Ok(())
 }
 

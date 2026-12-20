@@ -1,6 +1,8 @@
+mod backup;
 pub mod error;
 mod foreign;
 mod ids;
+mod migration_lock;
 mod postgres;
 mod schema;
 mod still;
@@ -20,6 +22,7 @@ pub use postgres::required;
 pub use schema::sqlite;
 pub use schema::sqlite_at;
 pub use schema::sqlite_status;
+pub use schema::sqlite_with_backup;
 pub use version::SchemaVersion;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

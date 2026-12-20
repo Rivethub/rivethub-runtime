@@ -13,19 +13,29 @@ pub(crate) struct Still {
 }
 
 impl Still {
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.reader
+    }
+
+    pub(crate) fn version(&self) -> Result<i64, Error> {
+        self.reader
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(Error::SqlitePragma)
+    }
+
     pub(crate) fn release(self) {
         drop(self.reader);
     }
 }
 
-pub(crate) fn hold(path: &Path) -> Result<Still, Error> {
+pub(crate) fn hold(path: &Path, reported_path: &Path) -> Result<Still, Error> {
     let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(|source| Error::SqliteOpen {
-            path: path.to_path_buf(),
+            path: reported_path.to_path_buf(),
             source,
         })?;
     let failed = |source| Error::BackupPrepare {
-        path: path.to_path_buf(),
+        path: reported_path.to_path_buf(),
         source,
     };
     for _ in 0..ATTEMPTS {
@@ -47,7 +57,7 @@ pub(crate) fn hold(path: &Path) -> Result<Still, Error> {
         reader.execute_batch("ROLLBACK").map_err(failed)?;
     }
     Err(Error::InUse {
-        path: path.to_path_buf(),
+        path: reported_path.to_path_buf(),
     })
 }
 
@@ -78,7 +88,7 @@ mod tests {
              CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('before');",
         )?;
         other.busy_timeout(std::time::Duration::ZERO)?;
-        let still = hold(&path)?;
+        let still = hold(&path, &path)?;
         let held = std::fs::read(&path)?;
         other.execute_batch("INSERT INTO notes VALUES ('during')")?;
         let blocked: i64 = other.query_row("PRAGMA wal_checkpoint(FULL)", [], |row| row.get(0))?;

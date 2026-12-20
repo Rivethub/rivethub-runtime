@@ -278,7 +278,10 @@ fn a_pinned_database_reaches_the_server_as_a_copy() -> TestResult {
         .map(|entry| entry.map(|entry| entry.file_name()))
         .collect::<Result<_, _>>()?;
     entries.sort();
-    assert_eq!(entries, ["own.sqlite", "queries.json"]);
+    assert_eq!(
+        entries,
+        ["own.sqlite", "own.sqlite.migrate.lock", "queries.json"]
+    );
     Ok(())
 }
 

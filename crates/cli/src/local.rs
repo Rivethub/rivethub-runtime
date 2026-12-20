@@ -69,7 +69,10 @@ fn prepare_blocking(
     apply_bind(&mut loaded.config, port, no_lan);
     refuse_plain_lan(&loaded.config, env, location.path())?;
     let database = sqlite_file(&loaded.config, env)?;
-    migrate::sqlite(&database).map_err(Error::Migrate)?;
+    migrate::sqlite_with_backup(&database, |backup| {
+        tracing::info!(path = %backup.display(), "SQLite backup saved");
+    })
+    .map_err(Error::Migrate)?;
     let claim = guard.into_claim()?;
     Ok(Prepared {
         config: loaded.config,

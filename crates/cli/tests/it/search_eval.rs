@@ -260,7 +260,10 @@ fn a_pinned_database_is_scored_from_a_copy_and_left_unchanged() -> TestResult {
         .map(|entry| entry.map(|entry| entry.file_name()))
         .collect::<Result<_, _>>()?;
     entries.sort();
-    assert_eq!(entries, ["eval.sqlite", "queries.json"]);
+    assert_eq!(
+        entries,
+        ["eval.sqlite", "eval.sqlite.migrate.lock", "queries.json"]
+    );
     Ok(())
 }
 
