@@ -168,7 +168,7 @@ pub(super) async fn assert_snapshot(
     }
     fact_repeats::drop_repeats(tx, entity, &keys)
         .await
-        .map_err(super::error::fence_error)?;
+        .map_err(query_error)?;
     Ok(())
 }
 

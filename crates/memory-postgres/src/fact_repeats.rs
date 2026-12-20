@@ -54,6 +54,22 @@ const ANCHORS_SQL: &str = "WITH firsts AS (
                          WHERE t.entity_id = $1 AND o.conversation_id = a.conversation_id
                            AND t.observed_at <= a.at)";
 
+const COVERING_SEEN_SQL: &str = "WITH firsts AS (
+         SELECT DISTINCT ON (c.session_id) c.id, c.at, s.conversation_id
+           FROM rh_entity_fact_claims c JOIN rh_entity_facts f ON f.id = c.fact_id
+           JOIN rh_summaries s ON s.id = c.summary_id
+          WHERE f.topic_id = $1 AND c.session_id IS NOT NULL
+          ORDER BY c.session_id, c.at, c.recorded_at, c.id
+     )
+     SELECT DISTINCT ON (a.conversation_id) t.summary_id
+       FROM firsts a
+       JOIN rh_summaries o ON o.conversation_id = a.conversation_id
+       JOIN rh_entity_type_seen t ON t.summary_id = o.id
+      WHERE a.id = ANY($2)
+        AND t.entity_id = $1
+        AND t.observed_at <= a.at
+      ORDER BY a.conversation_id, t.observed_at, t.summary_id";
+
 const FLOOR_SQL: &str = "SELECT least(
          (SELECT min(c.at) FROM rh_entity_fact_claims c JOIN rh_entity_facts f ON f.id = c.fact_id
            WHERE f.topic_id = $1 AND c.session_id = $2),
@@ -166,11 +182,33 @@ pub(crate) async fn drop_repeats(
     tx: &mut Transaction<'_, Postgres>,
     entity: Uuid,
     keys: &[&str],
-) -> Result<u64, FenceError> {
-    let (_, gone) = fenced_repeats(tx, entity, keys).await?;
-    drop_claims(&mut *tx, &gone)
-        .await
-        .map_err(FenceError::Query)
+) -> Result<u64, sqlx::Error> {
+    let mut held = held_claims(&mut *tx, entity, keys).await?;
+    let anchors = link_anchors(&mut *tx, entity).await?;
+    let gone = linked_repeats(&mut held, &anchors.ids);
+    if gone.is_empty() {
+        return Ok(0);
+    }
+    let covering = covering_seen(&mut *tx, entity, &gone).await?;
+    let to_fence = fence_set(&held, &anchors, &covering, &gone);
+    if !summary_replace::try_shared_visible(tx, &to_fence).await? {
+        return Ok(0);
+    }
+    let fenced: HashSet<Uuid> = to_fence.into_iter().collect();
+    let mut held = held_claims(&mut *tx, entity, keys).await?;
+    let anchors = link_anchors(&mut *tx, entity).await?;
+    let gone = linked_repeats(&mut held, &anchors.ids);
+    if gone.is_empty() {
+        return Ok(0);
+    }
+    let covering = covering_seen(&mut *tx, entity, &gone).await?;
+    if !fence_set(&held, &anchors, &covering, &gone)
+        .iter()
+        .all(|id| fenced.contains(id))
+    {
+        return Ok(0);
+    }
+    drop_claims(&mut *tx, &gone).await
 }
 
 async fn link_anchors(conn: &mut PgConnection, entity: Uuid) -> Result<Anchors, sqlx::Error> {
@@ -187,13 +225,34 @@ async fn link_anchors(conn: &mut PgConnection, entity: Uuid) -> Result<Anchors, 
     Ok(Anchors { ids, summaries })
 }
 
-fn kept_summaries(
+async fn covering_seen(
+    conn: &mut PgConnection,
+    entity: Uuid,
+    gone: &[Uuid],
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    if gone.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar(COVERING_SEEN_SQL)
+        .bind(entity)
+        .bind(gone)
+        .fetch_all(&mut *conn)
+        .await
+}
+
+fn fence_set(
     held: &BTreeMap<String, HeldFact>,
     anchors: &Anchors,
+    covering: &[Uuid],
     gone: &[Uuid],
 ) -> Vec<Uuid> {
     let gone: HashSet<&Uuid> = gone.iter().collect();
-    let mut summaries: BTreeSet<Uuid> = anchors.summaries.iter().copied().collect();
+    let mut summaries: BTreeSet<Uuid> = anchors
+        .summaries
+        .iter()
+        .chain(covering.iter())
+        .copied()
+        .collect();
     for fact in held.values() {
         for claim in &fact.claims {
             if !gone.contains(&claim.id)
@@ -204,53 +263,6 @@ fn kept_summaries(
         }
     }
     summaries.into_iter().collect()
-}
-
-async fn fenced_repeats(
-    tx: &mut Transaction<'_, Postgres>,
-    entity: Uuid,
-    keys: &[&str],
-) -> Result<(BTreeMap<String, HeldFact>, Vec<Uuid>), FenceError> {
-    let mut fenced: HashSet<Uuid> = HashSet::new();
-    let mut held = held_claims(&mut *tx, entity, keys).await?;
-    let mut anchors = link_anchors(&mut *tx, entity).await?;
-    let mut gone = linked_repeats(&mut held, &anchors.ids);
-    let mut last_stale = None;
-    for _ in 0..8 {
-        if gone.is_empty() {
-            return Ok((held, gone));
-        }
-        let missing: Vec<Uuid> = kept_summaries(&held, &anchors, &gone)
-            .into_iter()
-            .filter(|id| !fenced.contains(id))
-            .collect();
-        if missing.is_empty() {
-            return Ok((held, gone));
-        }
-        match summary_replace::shared_visible(tx, &missing).await {
-            Ok(_) => {
-                fenced.extend(missing);
-                last_stale = None;
-            }
-            Err(FenceError::Reference(error)) => {
-                last_stale = Some(error);
-            }
-            Err(FenceError::Query(error)) => return Err(FenceError::Query(error)),
-        }
-        held = held_claims(&mut *tx, entity, keys).await?;
-        anchors = link_anchors(&mut *tx, entity).await?;
-        gone = linked_repeats(&mut held, &anchors.ids);
-    }
-    if gone.is_empty()
-        || kept_summaries(&held, &anchors, &gone)
-            .iter()
-            .all(|id| fenced.contains(id))
-    {
-        return Ok((held, gone));
-    }
-    Err(FenceError::Reference(last_stale.unwrap_or(
-        kernel::memory::summary_reference::SummaryReferenceError::Stale(entity),
-    )))
 }
 
 fn linked_repeats(held: &mut BTreeMap<String, HeldFact>, anchors: &HashSet<Uuid>) -> Vec<Uuid> {
@@ -409,27 +421,64 @@ impl PostgresMemory {
 
     async fn prune_batch_apply(&self, batch: &Batch) -> Result<FactRepeats, Error> {
         let failed = |source| Error::operation("prune fact repeats", source);
-        let fence_failed = |error| match error {
-            FenceError::Query(source) => failed(source),
-            FenceError::Reference(source) => {
-                failed(sqlx::Error::Io(std::io::Error::other(source.to_string())))
-            }
-        };
-        let mut tx = self.pool.begin().await.map_err(failed)?;
-        sqlx::query(LOCK_SQL)
-            .bind(ENTITY_LOCK_CLASS)
-            .bind(format!("id:{}", batch.entity))
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
         let keys: Vec<&str> = batch.keys.iter().map(String::as_str).collect();
-        let (held, gone) = fenced_repeats(&mut tx, batch.entity, &keys)
-            .await
-            .map_err(fence_failed)?;
-        let mut found = FactRepeats::default();
-        found.count(&held, &gone);
-        found.removed = drop_claims(&mut tx, &gone).await.map_err(failed)?;
-        tx.commit().await.map_err(failed)?;
-        Ok(found)
+        for _ in 0..8 {
+            let mut tx = self.pool.begin().await.map_err(failed)?;
+            sqlx::query(LOCK_SQL)
+                .bind(ENTITY_LOCK_CLASS)
+                .bind(format!("id:{}", batch.entity))
+                .execute(&mut *tx)
+                .await
+                .map_err(failed)?;
+            let mut held = held_claims(&mut tx, batch.entity, &keys)
+                .await
+                .map_err(failed)?;
+            let anchors = link_anchors(&mut tx, batch.entity).await.map_err(failed)?;
+            let gone = linked_repeats(&mut held, &anchors.ids);
+            if gone.is_empty() {
+                let mut found = FactRepeats::default();
+                found.count(&held, &gone);
+                tx.commit().await.map_err(failed)?;
+                return Ok(found);
+            }
+            let covering = covering_seen(&mut tx, batch.entity, &gone)
+                .await
+                .map_err(failed)?;
+            let to_fence = fence_set(&held, &anchors, &covering, &gone);
+            match summary_replace::shared_visible(&mut tx, &to_fence).await {
+                Ok(_) => {}
+                Err(FenceError::Reference(_)) => {
+                    tx.rollback().await.map_err(failed)?;
+                    continue;
+                }
+                Err(FenceError::Query(source)) => return Err(failed(source)),
+            }
+            let fenced: HashSet<Uuid> = to_fence.into_iter().collect();
+            let mut held = held_claims(&mut tx, batch.entity, &keys)
+                .await
+                .map_err(failed)?;
+            let anchors = link_anchors(&mut tx, batch.entity).await.map_err(failed)?;
+            let gone = linked_repeats(&mut held, &anchors.ids);
+            let covering = covering_seen(&mut tx, batch.entity, &gone)
+                .await
+                .map_err(failed)?;
+            if !gone.is_empty()
+                && !fence_set(&held, &anchors, &covering, &gone)
+                    .iter()
+                    .all(|id| fenced.contains(id))
+            {
+                tx.rollback().await.map_err(failed)?;
+                continue;
+            }
+            let mut found = FactRepeats::default();
+            found.count(&held, &gone);
+            found.removed = drop_claims(&mut tx, &gone).await.map_err(failed)?;
+            tx.commit().await.map_err(failed)?;
+            return Ok(found);
+        }
+        Err(failed(sqlx::Error::Io(std::io::Error::other(format!(
+            "summary fence stayed stale while pruning entity {}",
+            batch.entity
+        )))))
     }
 }
