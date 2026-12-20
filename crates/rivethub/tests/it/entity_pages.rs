@@ -213,6 +213,7 @@ async fn apply(memory: &PostgresMemory, entity: Uuid) -> TestResult {
     let conversation = seed_conversation(memory).await?;
     let summary = seed_summary(memory, conversation).await?;
     let body = StoredRewrite {
+        seen: None,
         summary: "GPU host.".to_owned(),
         article: "Lead.".to_owned(),
         facts: vec![PreparedFact {

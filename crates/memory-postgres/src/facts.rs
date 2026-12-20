@@ -38,11 +38,19 @@ const CLAIMS_SQL: &str = "SELECT (SELECT g.id FROM rh_entity_facts g
       WHERE f.topic_id = $1
       ORDER BY c.at, c.recorded_at, c.id";
 
-const LINKS_SQL: &str = "SELECT DISTINCT f.topic_id, c.session_id
-       FROM rh_entity_fact_claims c
-       JOIN rh_entity_facts f ON f.id = c.fact_id
-      WHERE c.session_id IS NOT NULL
-      ORDER BY f.topic_id, c.session_id";
+const LINKS_SQL: &str = "SELECT topic_id, channel, session_key, min(at) AS at FROM (
+         SELECT f.topic_id, NULL::text AS channel, c.session_id AS session_key, c.at
+           FROM rh_entity_fact_claims c
+           JOIN rh_entity_facts f ON f.id = c.fact_id
+          WHERE c.session_id IS NOT NULL
+         UNION ALL
+         SELECT t.entity_id, v.channel, v.session_key, t.observed_at
+           FROM rh_entity_type_seen t
+           JOIN rh_summaries s ON s.id = t.summary_id
+           JOIN rh_conversations v ON v.id = s.conversation_id
+          WHERE v.session_key <> ''
+     ) linked
+      GROUP BY topic_id, channel, session_key";
 
 const SESSION_SQL: &str = "WITH conv AS (
          SELECT id, session_key, title, created_at, updated_at, settings
@@ -85,7 +93,11 @@ const CLAIM_SQL: &str = "INSERT INTO rh_entity_fact_claims
              $12)
      ON CONFLICT (fact_id, summary_id) WHERE summary_id IS NOT NULL DO UPDATE
         SET value = EXCLUDED.value, evidence = EXCLUDED.evidence, at = EXCLUDED.at,
-            recorded_at = EXCLUDED.recorded_at, settled = EXCLUDED.settled";
+            recorded_at = CASE
+                WHEN (rh_entity_fact_claims.value, rh_entity_fact_claims.at)
+                     = (EXCLUDED.value, EXCLUDED.at) THEN rh_entity_fact_claims.recorded_at
+                ELSE EXCLUDED.recorded_at END,
+            settled = EXCLUDED.settled";
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct ClaimRow {
@@ -103,6 +115,15 @@ pub(crate) struct ClaimRow {
     recorded_at: Timestamp,
     owner_user_id: String,
     settled: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct LinkRow {
+    topic_id: Uuid,
+    channel: Option<String>,
+    session_key: String,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    at: Timestamp,
 }
 
 #[derive(sqlx::FromRow)]
@@ -160,31 +181,6 @@ fn said(row: &ClaimRow) -> Result<Said, FactError> {
     }
 }
 
-pub(crate) async fn claims_on(
-    conn: &mut PgConnection,
-    entity: Uuid,
-) -> Result<Vec<Claim>, FactError> {
-    sqlx::query_as::<_, ClaimRow>(CLAIMS_SQL)
-        .bind(entity)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(failed("fact claims"))?
-        .iter()
-        .map(claim)
-        .collect()
-}
-
-const TOPIC_CLAIMS_SQL: &str = "SELECT f.topic_id,
-            (SELECT g.id FROM rh_entity_facts g
-              WHERE g.topic_id = f.topic_id AND g.key = f.key
-              ORDER BY g.created_at, g.id LIMIT 1) AS fact,
-            f.key, c.value, c.actor, c.pinned, c.session_id, c.summary_id, c.evidence,
-            c.at, c.recorded_at, c.owner_user_id, c.settled
-       FROM rh_entity_fact_claims c
-       JOIN rh_entity_facts f ON f.id = c.fact_id
-      WHERE f.topic_id = ANY($1)
-      ORDER BY f.topic_id, c.at, c.recorded_at, c.id";
-
 const REVIEW_CLAIMS_SQL: &str = "WITH named AS MATERIALIZED (
          SELECT f.id, f.key, f.topic_id,
                 first_value(f.id) OVER (PARTITION BY f.topic_id, f.key
@@ -208,31 +204,80 @@ const REVIEW_CLAIMS_SQL: &str = "WITH named AS MATERIALIZED (
        JOIN rh_entity_fact_claims c ON c.fact_id = n.id
       ORDER BY n.topic_id, c.at, c.recorded_at, c.id";
 
+const CURRENT_SQL: &str = "WITH named AS (
+         SELECT DISTINCT ON (f.topic_id, f.key) f.topic_id, f.key
+           FROM rh_entity_facts f
+          WHERE f.topic_id = ANY($1)
+          ORDER BY f.topic_id, f.key, f.created_at, f.id
+     )
+     SELECT n.topic_id, n.key, held.value, held.pinned, run.at AS since
+       FROM named n
+       LEFT JOIN LATERAL (
+           SELECT c.value, c.pinned, c.at, c.recorded_at, c.id
+             FROM rh_entity_facts g JOIN rh_entity_fact_claims c ON c.fact_id = g.id
+            WHERE g.topic_id = n.topic_id AND g.key = n.key AND c.actor = 'you'
+            ORDER BY c.at DESC, c.recorded_at DESC, c.id DESC LIMIT 1
+       ) base ON true
+       CROSS JOIN LATERAL (
+           SELECT c.value, c.pinned, c.at, c.recorded_at, c.id
+             FROM rh_entity_facts g JOIN rh_entity_fact_claims c ON c.fact_id = g.id
+            WHERE g.topic_id = n.topic_id AND g.key = n.key
+            ORDER BY c.at DESC, c.recorded_at DESC, c.id DESC LIMIT 1
+       ) newest
+       CROSS JOIN LATERAL (
+           SELECT base.value, base.pinned, base.at, base.recorded_at, base.id WHERE base.pinned
+           UNION ALL
+           SELECT newest.value, false, newest.at, newest.recorded_at, newest.id
+            WHERE base.pinned IS NOT TRUE
+       ) held
+       LEFT JOIN LATERAL (
+           SELECT c.at, c.recorded_at, c.id
+             FROM rh_entity_facts g JOIN rh_entity_fact_claims c ON c.fact_id = g.id
+            WHERE g.topic_id = n.topic_id AND g.key = n.key AND c.value <> held.value
+              AND (c.at, c.recorded_at, c.id) < (held.at, held.recorded_at, held.id)
+            ORDER BY c.at DESC, c.recorded_at DESC, c.id DESC LIMIT 1
+       ) other ON true
+       CROSS JOIN LATERAL (
+           SELECT c.at
+             FROM rh_entity_facts g JOIN rh_entity_fact_claims c ON c.fact_id = g.id
+            WHERE g.topic_id = n.topic_id AND g.key = n.key
+              AND (other.id IS NULL
+                   OR (c.at, c.recorded_at, c.id) > (other.at, other.recorded_at, other.id))
+            ORDER BY c.at, c.recorded_at, c.id LIMIT 1
+       ) run";
+
+#[derive(Debug, sqlx::FromRow)]
+pub(crate) struct CurrentValue {
+    #[sqlx(rename = "topic_id")]
+    pub(crate) topic: Uuid,
+    pub(crate) key: String,
+    pub(crate) value: String,
+    pub(crate) pinned: bool,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(crate) since: Timestamp,
+}
+
+pub(crate) async fn current_values<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    topics: &[Uuid],
+) -> Result<Vec<CurrentValue>, FactError> {
+    if topics.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rows = sqlx::query_as::<_, CurrentValue>(CURRENT_SQL)
+        .bind(topics)
+        .fetch_all(executor)
+        .await
+        .map_err(failed("current facts"))?;
+    rows.sort_by(|left, right| left.topic.cmp(&right.topic).then(left.key.cmp(&right.key)));
+    Ok(rows)
+}
+
 #[derive(sqlx::FromRow)]
 struct TopicClaimRow {
     topic_id: Uuid,
     #[sqlx(flatten)]
     claim: ClaimRow,
-}
-
-pub(crate) async fn claims_for<'e, E>(
-    executor: E,
-    topics: &[Uuid],
-) -> Result<Vec<(Uuid, Claim)>, FactError>
-where
-    E: sqlx::PgExecutor<'e>,
-{
-    if topics.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows = sqlx::query_as::<_, TopicClaimRow>(TOPIC_CLAIMS_SQL)
-        .bind(topics)
-        .fetch_all(executor)
-        .await
-        .map_err(failed("fact claims"))?;
-    rows.into_iter()
-        .map(|row| claim(&row.claim).map(|stored| (row.topic_id, stored)))
-        .collect()
 }
 
 pub(crate) fn claim(row: &ClaimRow) -> Result<Claim, FactError> {
@@ -356,19 +401,31 @@ impl FactStore for PostgresMemory {
     }
 
     async fn session_links(&self) -> Result<Vec<SessionLink>, FactError> {
-        sqlx::query_as::<_, (Uuid, String)>(LINKS_SQL)
+        let rows = sqlx::query_as::<_, LinkRow>(LINKS_SQL)
             .fetch_all(&self.pool)
             .await
-            .map_err(failed("fact links"))?
+            .map_err(failed("fact links"))?;
+        let mut earliest: std::collections::BTreeMap<(TopicId, SessionKey), Timestamp> =
+            std::collections::BTreeMap::new();
+        for row in rows {
+            let key = kernel::filing::session_key(row.channel.as_deref(), &row.session_key);
+            #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
+            let Ok(session) = SessionKey::from_str(&key) else {
+                continue;
+            };
+            earliest
+                .entry((TopicId::from_uuid(row.topic_id), session))
+                .and_modify(|at| *at = (*at).min(row.at))
+                .or_insert(row.at);
+        }
+        Ok(earliest
             .into_iter()
-            .map(|(entity, session)| {
-                Ok(SessionLink {
-                    entity: TopicId::from_uuid(entity),
-                    session: SessionKey::from_str(&session)
-                        .map_err(|error| stored("fact session", error))?,
-                })
+            .map(|((entity, session), at)| SessionLink {
+                entity,
+                session,
+                at,
             })
-            .collect()
+            .collect())
     }
 
     async fn fact_sessions(&self, sessions: &[SessionKey]) -> Result<Vec<FactSession>, FactError> {

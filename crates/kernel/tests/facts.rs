@@ -273,6 +273,7 @@ fn connected_entities_rank_by_shared_sessions() {
     let link = |entity, n| SessionLink {
         entity,
         session: session(n),
+        at: Timestamp::UNIX_EPOCH,
     };
     let links = [
         link(host, 1),

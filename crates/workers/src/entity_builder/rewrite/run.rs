@@ -94,7 +94,7 @@ pub(in crate::entity_builder) struct TouchedEntity {
 }
 
 pub(in crate::entity_builder) enum AcceptedRewrite {
-    Page(StoredRewrite),
+    Page(Box<StoredRewrite>),
 
     Empty(String),
 }
@@ -185,7 +185,7 @@ fn job_fatal(error: &WorkerError) -> bool {
 fn store_retries(error: &EntityStoreError) -> bool {
     matches!(
         error,
-        EntityStoreError::Query(_) | EntityStoreError::Page(_)
+        EntityStoreError::Query(_) | EntityStoreError::Page(_) | EntityStoreError::Changed(_)
     )
 }
 
@@ -254,14 +254,30 @@ async fn rewrite_held(
     lease: &mut dyn kernel::wiki::entity_pass::EntityLease,
     mention: &str,
 ) -> Result<Option<StoredPage>, WorkerError> {
+    if let Some(stored) = rewrite_from_page(env, leaves, view, passages, lease, mention).await? {
+        return Ok(stored);
+    }
+    rewrite_from_page(env, leaves, view, passages, lease, mention)
+        .await?
+        .ok_or(WorkerError::EntityStore(EntityStoreError::Changed(view.id)))
+}
+
+async fn rewrite_from_page(
+    env: &EntityBuilderEnv<'_>,
+    leaves: &[EntityLeaf],
+    view: &EntityView,
+    passages: &str,
+    lease: &mut dyn kernel::wiki::entity_pass::EntityLease,
+    mention: &str,
+) -> Result<Option<Option<StoredPage>>, WorkerError> {
     let page = lease.page().await?;
     let mark = lease.applied_through().await?;
     let older = session_of(leaves).is_some_and(|session| mark_is_ahead(session, mark));
     match accepted_rewrite(env, view, leaves, &page, passages, older, mention).await? {
-        AcceptedRewrite::Page(body) => store_page(env, view, lease, &body).await.map(Some),
-        AcceptedRewrite::Empty(sentence) => {
-            note_empty(env, view, leaves, lease, &page, &sentence).await
-        }
+        AcceptedRewrite::Page(body) => Ok(store_page(env, view, lease, &body).await?.map(Some)),
+        AcceptedRewrite::Empty(sentence) => note_empty(env, view, leaves, lease, &page, &sentence)
+            .await
+            .map(Some),
     }
 }
 
@@ -270,17 +286,13 @@ async fn store_page(
     view: &EntityView,
     lease: &mut dyn kernel::wiki::entity_pass::EntityLease,
     body: &StoredRewrite,
-) -> Result<StoredPage, WorkerError> {
+) -> Result<Option<StoredPage>, WorkerError> {
     let stored = match lease.apply(body, env.now).await? {
         PublishOutcome::Stored { git_sha, slug } => StoredPage { git_sha, slug },
-        PublishOutcome::Stale(_) => {
-            return Err(WorkerError::Llm {
-                message: format!("entity {} changed while its page was rewritten", view.slug),
-            });
-        }
+        PublishOutcome::Stale(_) => return Ok(None),
     };
     super::super::resolve::refresh_embedding(env, view, &body.summary).await;
-    Ok(stored)
+    Ok(Some(stored))
 }
 
 async fn note_empty(
@@ -343,7 +355,7 @@ pub(in crate::entity_builder) async fn accepted_rewrite(
 ) -> Result<AcceptedRewrite, WorkerError> {
     let user = rewrite_user(view, leaves, page, passages, older)?;
     match rewrite_attempt(env, view, leaves, page, &user, passages, older, mention).await {
-        Ok(body) => return Ok(AcceptedRewrite::Page(body)),
+        Ok(body) => return Ok(AcceptedRewrite::Page(Box::new(body))),
         Err(AttemptError::Empty(_)) => {
             let again = super::super::retry::retry_after(
                 env.cancel,
@@ -360,23 +372,23 @@ pub(in crate::entity_builder) async fn accepted_rewrite(
             if let Some(body) =
                 super::super::retry::retry_after(env.cancel, Err::<StoredRewrite, _>(error)).await?
             {
-                return Ok(AcceptedRewrite::Page(body));
+                return Ok(AcceptedRewrite::Page(Box::new(body)));
             }
         }
     }
     match rewrite_attempt(env, view, leaves, page, &user, passages, older, mention).await {
-        Ok(body) => return Ok(AcceptedRewrite::Page(body)),
+        Ok(body) => return Ok(AcceptedRewrite::Page(Box::new(body))),
         Err(AttemptError::Empty(sentence)) => return Ok(AcceptedRewrite::Empty(sentence)),
         Err(AttemptError::Failed(error)) => {
             if let Some(body) =
                 super::super::retry::last_chance(env.cancel, Err::<StoredRewrite, _>(error)).await?
             {
-                return Ok(AcceptedRewrite::Page(body));
+                return Ok(AcceptedRewrite::Page(Box::new(body)));
             }
         }
     }
     match rewrite_attempt(env, view, leaves, page, &user, passages, older, mention).await {
-        Ok(body) => Ok(AcceptedRewrite::Page(body)),
+        Ok(body) => Ok(AcceptedRewrite::Page(Box::new(body))),
         Err(AttemptError::Empty(sentence)) => Ok(AcceptedRewrite::Empty(sentence)),
         Err(AttemptError::Failed(error)) => Err(error),
     }
@@ -522,6 +534,7 @@ pub(in crate::entity_builder) fn stored_rewrite(
     }
     record_reconciliation(&view.slug, &reconciled);
     Ok(StoredRewrite {
+        seen: Some(page.seen.clone()),
         summary: summary.to_owned(),
         article: prose_article(&rewrite.article),
         facts: reconciled.facts,

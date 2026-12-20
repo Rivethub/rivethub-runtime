@@ -239,6 +239,7 @@ pub(super) fn entity_rewrite(
     let id = uid(summary)?;
     let conversation = uid(CONVERSATION)?;
     Ok(StoredRewrite {
+        seen: None,
         summary: prose.to_owned(),
         article: format!("{prose} Kept on the bench."),
         facts: vec![PreparedFact {

@@ -44,7 +44,7 @@ pub(super) async fn load_view(
         .fetch_optional(&mut **tx)
         .await
         .map_err(query_error)?
-        .ok_or_else(|| EntityStoreError::SlugTaken(id.to_string()))?;
+        .ok_or(EntityStoreError::Changed(id))?;
     let facts = super::claims::current_facts(tx, id).await?.facts;
     let history = sqlx::query_as::<_, HistoryRow>(
         "SELECT summary_id, conversation_id, session_on, sentence FROM rh_entity_history

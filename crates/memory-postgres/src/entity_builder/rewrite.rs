@@ -1,21 +1,15 @@
 use jiff::Timestamp;
 use kernel::wiki::entity_pass::AppliedMark;
-use kernel::wiki::entity_pass::EntityProse;
 use kernel::wiki::entity_pass::EntityStoreError;
-use kernel::wiki::entity_pass::EntityView;
 use kernel::wiki::entity_pass::PreparedEntity;
 use kernel::wiki::entity_pass::PreparedHistory;
 use kernel::wiki::entity_pass::StoredRewrite;
 use kernel::wiki::entity_pass::older_than_mark;
-use kernel::wiki::entity_pass::prose_article;
 use sqlx::Postgres;
 use sqlx::Transaction;
 use uuid::Uuid;
 
 use super::error::query_error;
-
-use super::lease::load_page_prose;
-use crate::wiki_scope::WikiScope;
 
 pub(super) async fn write_history(
     tx: &mut Transaction<'_, Postgres>,
@@ -63,26 +57,6 @@ pub(super) async fn write_rewrite(
         return Ok(());
     }
     advance_mark_at(tx, entity, body.session_at, body.session_id, &body.owner).await
-}
-
-pub(super) async fn chosen_prose(
-    tx: &mut Transaction<'_, Postgres>,
-    view: &EntityView,
-    home: &WikiScope,
-    body: &StoredRewrite,
-    older: bool,
-) -> Result<EntityProse, EntityStoreError> {
-    if !older {
-        return Ok(EntityProse {
-            summary: body.summary.clone(),
-            article: body.article.clone(),
-        });
-    }
-    let stored = load_page_prose(tx, view, home).await?;
-    Ok(EntityProse {
-        summary: stored.summary,
-        article: prose_article(&stored.article),
-    })
 }
 
 pub(super) async fn advance_mark_at(

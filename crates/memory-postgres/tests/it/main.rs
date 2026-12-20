@@ -14,6 +14,7 @@ mod entity_match;
 mod entity_merge;
 mod entity_page_home;
 mod entity_rewrite;
+mod fact_repeats;
 mod flagged;
 mod import;
 mod import_sessions;

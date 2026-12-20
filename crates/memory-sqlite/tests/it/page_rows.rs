@@ -161,6 +161,7 @@ async fn an_expired_lease_does_not_replace_the_page() -> TestResult {
     let failed = lease
         .apply(
             &StoredRewrite {
+                seen: None,
                 summary: "Expired prose.".to_owned(),
                 article: "This article must not land.".to_owned(),
                 facts: vec![PreparedFact {

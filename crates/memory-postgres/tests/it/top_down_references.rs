@@ -1447,6 +1447,7 @@ async fn write_while_repository_held(
             .map(|sha| sha.is_some())
     } else {
         let rewrite = StoredRewrite {
+            seen: None,
             summary: "A brass valve.".to_owned(),
             article: "The brass valve seals the test pipe.".to_owned(),
             facts: Vec::new(),
@@ -1501,7 +1502,7 @@ async fn wiki_reference_queue(
     } else {
         (0x7374_6f72_i32, 2_i32)
     };
-    let entity_key = sqlx::query_scalar("SELECT hashtext($1::text)")
+    let entity_key: i32 = sqlx::query_scalar("SELECT hashtext($1::text)")
         .bind(format!("id:{}", view.id))
         .fetch_one(pool)
         .await?;
@@ -1511,8 +1512,29 @@ async fn wiki_reference_queue(
         let read = async {
             tokio::select! {
                 result = &mut entity => panic!("entity publication bypassed the repository: {result:?}"),
-                result = wait_for_advisory(pool, ENTITY_LOCK_CLASS, entity_key, "ExclusiveLock", true) => result?,
+                () = async {
+                    #[cfg_attr(
+                        dylint_lib = "rr_lints",
+                        expect(sleep, reason = "let entity publication block on the wiki repository lock")
+                    )]
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                } => {}
             }
+            let held: bool = sqlx::query_scalar(
+                "SELECT EXISTS(
+                    SELECT 1 FROM pg_locks
+                     WHERE locktype = 'advisory' AND classid = $1 AND objid = $2
+                       AND mode = 'ExclusiveLock' AND granted
+                )",
+            )
+            .bind(ENTITY_LOCK_CLASS)
+            .bind(entity_key)
+            .fetch_one(pool)
+            .await?;
+            assert!(
+                !held,
+                "entity publication must wait for the repository before taking the entity lock"
+            );
             drain_reference_queue(pool, class, key, exclusive).await
         };
         let result = tokio::time::timeout(Duration::from_secs(5), read).await;

@@ -13,6 +13,7 @@ pub mod embed;
 mod embedding_store;
 mod entity_builder;
 pub mod error;
+pub mod fact_repeats;
 mod facts;
 mod flagged;
 mod graphile;
@@ -98,7 +99,7 @@ pub use queue::PostgresQueue;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
-pub const SCHEMA_VERSION: i64 = 87;
+pub const SCHEMA_VERSION: i64 = 88;
 pub(crate) const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug)]

@@ -13,6 +13,7 @@ pub use bind::attribute_key;
 pub use bind::choose_slug;
 pub use bind::compact_key;
 pub use bind::pick_existing;
+pub use history::page_revision;
 pub use history::render_history;
 pub use history::session_history;
 pub use history::snapshot_of;
