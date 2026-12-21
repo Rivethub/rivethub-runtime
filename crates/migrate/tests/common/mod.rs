@@ -100,7 +100,7 @@ pub(crate) fn read_legacy_master_entries(conn: &Connection) -> TestResult<Vec<Ma
             kind: row.get(0)?,
             name,
             tbl_name: row.get(2)?,
-            sql,
+            sql: sql.map(|text| text.replace("\r\n", "\n")),
         });
     }
     Ok(out)

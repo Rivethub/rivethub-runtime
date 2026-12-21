@@ -145,6 +145,7 @@ async fn sanitize_reads_chosen_sessions_from_the_store_and_writes_no_raw_bundle(
 #[tokio::test]
 async fn sanitize_refuses_a_trashed_or_foreign_session_by_name() {
     let node = node();
+    let before_listing = listing(node.directory.path());
     for refused in [TRASHED, ANAS] {
         let out = node.directory.path().join("refused.json");
         let report = support::run(
@@ -170,9 +171,6 @@ async fn sanitize_refuses_a_trashed_or_foreign_session_by_name() {
                 "Error: no session this node can share has the id {refused}; it is unknown, trashed or not the node owner's, and nothing was written\n"
             )
         );
-        assert_eq!(
-            listing(node.directory.path()),
-            ["memory.sqlite", "users.json"]
-        );
+        assert_eq!(listing(node.directory.path()), before_listing);
     }
 }

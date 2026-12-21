@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -104,6 +105,14 @@ fn report(failure: &Failure) {
     eprintln!("rivethub-migrate: {failure}");
 }
 
+fn report_backup(path: &Path) {
+    drop(writeln!(
+        io::stderr().lock(),
+        "SQLite backup saved at {}",
+        path.display()
+    ));
+}
+
 #[expect(clippy::print_stdout)]
 fn run(cli: &Cli, runtime: &tokio::runtime::Runtime) -> Result<(), Failure> {
     match &cli.command {
@@ -132,7 +141,7 @@ fn run(cli: &Cli, runtime: &tokio::runtime::Runtime) -> Result<(), Failure> {
                 println!("{}", serde_json::to_string(&report)?);
                 return Ok(());
             }
-            let status = migrate::sqlite(&path)?;
+            let status = migrate::sqlite_with_backup(&path, report_backup)?;
             println!(
                 "sqlite {}: applied; current {}, required {}, pending {}",
                 path.display(),

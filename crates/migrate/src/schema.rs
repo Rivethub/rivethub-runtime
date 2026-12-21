@@ -1,6 +1,6 @@
 use jiff::Timestamp;
+use std::fs::File;
 use std::path::Path;
-use std::path::PathBuf;
 
 use rusqlite::Connection;
 
@@ -25,18 +25,31 @@ CREATE INDEX IF NOT EXISTS idx_ros_tags_removal_state ON ros_tags (removal_state
 const CONNECTION_PRAGMAS: &str = "PRAGMA journal_mode = wal;\nPRAGMA foreign_keys = ON;";
 
 pub fn sqlite(path: &Path) -> Result<Status, Error> {
-    sqlite_at(path, Timestamp::now())
+    sqlite_with_backup(path, |_| {})
+}
+
+pub fn sqlite_with_backup(path: &Path, backed_up: impl FnOnce(&Path)) -> Result<Status, Error> {
+    migrate_at(path, Timestamp::now(), backed_up)
 }
 
 pub fn sqlite_at(path: &Path, now: Timestamp) -> Result<Status, Error> {
-    if !exists(path)? {
-        let mut conn = open_writing(path)?;
+    migrate_at(path, now, |_| {})
+}
+
+fn migrate_at(path: &Path, now: Timestamp, backed_up: impl FnOnce(&Path)) -> Result<Status, Error> {
+    let installed = sqlite_status(path)?;
+    if installed.current == CURRENT.number() {
+        return Ok(installed);
+    }
+    let (_migration_lock, database) = crate::migration_lock::acquire(path)?;
+    if !exists(&database)? {
+        let mut conn = open_writing(&database)?;
         create_fresh(&mut conn)?;
         return Ok(current());
     }
-    let found = user_version_read_only(path)?;
+    let found = user_version_read_only(&database)?;
     if found == 0 {
-        let mut conn = open_writing(path)?;
+        let mut conn = open_writing(&database)?;
         create_fresh(&mut conn)?;
         return Ok(current());
     }
@@ -44,11 +57,20 @@ pub fn sqlite_at(path: &Path, now: Timestamp) -> Result<Status, Error> {
     if from == CURRENT {
         return Ok(current());
     }
-    let still = crate::still::hold(path)?;
-    let copied = copy_original(path, from);
+    let failed = |source| crate::backup::backup_error(path, from, source);
+    let mut input = File::open(&database).map_err(failed)?;
+    let still = crate::still::hold(&database, path)?;
+    if still.version()? != found {
+        return Err(Error::InUse {
+            path: path.to_path_buf(),
+        });
+    }
+    let size = input.metadata().map_err(failed)?.len();
+    let backup = crate::backup::create(path, from, &mut input, size, still.connection())?;
     still.release();
-    copied?;
-    let mut conn = open_writing(path)?;
+    drop(input);
+    backed_up(&backup);
+    let mut conn = open_writing(&database)?;
     bring_through(&mut conn, from, now)?;
     Ok(current())
 }
@@ -62,7 +84,11 @@ pub fn sqlite_status(path: &Path) -> Result<Status, Error> {
             pending: 1 + steps(SchemaVersion::V1),
         });
     }
-    match user_version_read_only(path)? {
+    let database = std::fs::canonicalize(path).map_err(|source| Error::Inspect {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    match user_version_read_only(&database)? {
         0 => Ok(Status {
             current: 0,
             required,
@@ -110,51 +136,11 @@ fn user_version_read_only(path: &Path) -> Result<i64, Error> {
     user_version(&conn)
 }
 
-fn copy_original(path: &Path, from: SchemaVersion) -> Result<(), Error> {
-    let backup = backup_path(path, from);
-    let mut output = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&backup)
-    {
-        Ok(output) => output,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(Error::BackupExists { path: backup });
-        }
-        Err(source) => {
-            return Err(Error::Backup {
-                path: path.to_owned(),
-                backup,
-                source,
-            });
-        }
-    };
-    copy_to_backup(path, &mut output).map_err(|source| Error::Backup {
-        path: path.to_path_buf(),
-        backup,
-        source,
-    })?;
-    Ok(())
-}
-
-fn copy_to_backup(path: &Path, output: &mut std::fs::File) -> Result<(), std::io::Error> {
-    let mut input = std::fs::File::open(path)?;
-    output.set_permissions(input.metadata()?.permissions())?;
-    std::io::copy(&mut input, output)?;
-    output.sync_all()
-}
-
 fn exists(path: &Path) -> Result<bool, Error> {
     path.try_exists().map_err(|source| Error::Inspect {
         path: path.to_owned(),
         source,
     })
-}
-
-fn backup_path(path: &Path, from: SchemaVersion) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(format!(".v{}.bak", from.number()));
-    PathBuf::from(name)
 }
 
 fn create_fresh(conn: &mut Connection) -> Result<(), Error> {

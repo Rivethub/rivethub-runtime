@@ -78,6 +78,21 @@ fn opening_a_current_file_writes_nothing() -> TestResult<()> {
 }
 
 #[test]
+fn a_current_database_opens_with_an_unusable_migration_lock() -> TestResult<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("memory.sqlite");
+    migrate::sqlite(&path)?;
+    let lock = dir.path().join("memory.sqlite.migrate.lock");
+    fs::remove_file(&lock)?;
+    fs::create_dir(&lock)?;
+
+    let status = migrate::sqlite_with_backup(&path, |_| panic!("unexpected backup"))?;
+    assert_eq!(status.current, memory_sqlite::SCHEMA_VERSION);
+    assert!(lock.is_dir());
+    Ok(())
+}
+
+#[test]
 fn the_backup_of_a_delete_mode_file_is_the_original() -> TestResult<()> {
     let dir = tempdir()?;
     let path = delete_mode(dir.path())?;
@@ -94,23 +109,101 @@ fn the_backup_of_a_delete_mode_file_is_the_original() -> TestResult<()> {
 }
 
 #[test]
-fn an_existing_backup_is_not_replaced() -> TestResult<()> {
+fn an_existing_backup_is_retained_and_a_fresh_backup_is_reported() -> TestResult<()> {
     let dir = tempdir()?;
     let path = delete_mode(dir.path())?;
     let original = fs::read(&path)?;
     let backup = dir.path().join("memory.sqlite.v5.bak");
+    let second = dir.path().join("memory.sqlite.v5.2.bak");
+    let stale_wal = dir.path().join("memory.sqlite.v5.3.bak-wal");
+    let published = dir.path().join("memory.sqlite.v5.4.bak");
+    let abandoned = dir.path().join(".rh-sqlite-backup-abandoned");
     let marker = b"pre-existing backup must stay untouched";
-    fs::write(&backup, marker)?;
-    match migrate::sqlite(&path) {
-        Err(migrate::Error::BackupExists { path: reported }) => assert_eq!(reported, backup),
-        other => panic!("expected BackupExists, got {other:?}"),
-    }
-    assert_eq!(
-        fs::read(&path)?,
-        original,
-        "the database must stay unchanged"
-    );
-    assert_eq!(fs::read(&backup)?, marker, "the backup must stay unchanged");
+    fs::create_dir(&abandoned)?;
+    fs::write(abandoned.join("partial"), marker)?;
+    fs::write(&backup, b"")?;
+    fs::write(&second, marker)?;
+    fs::write(&stale_wal, marker)?;
+    let mut reported = None;
+    let status = migrate::sqlite_with_backup(&path, |path| reported = Some(path.to_path_buf()))?;
+    assert_eq!(status.current, memory_sqlite::SCHEMA_VERSION);
+    assert_eq!(reported.as_deref(), Some(published.as_path()));
+    assert_eq!(fs::metadata(&backup)?.len(), 0);
+    assert_eq!(fs::read(&second)?, marker);
+    assert_eq!(fs::read(&stale_wal)?, marker);
+    assert_eq!(fs::read(abandoned.join("partial"))?, marker);
+    assert_eq!(fs::read(&published)?, original);
+    assert!(!config::fs::is_shared_file(&published)?);
+    Ok(())
+}
+
+#[test]
+fn a_private_matching_backup_is_reused_even_with_a_gap_in_numbering() -> TestResult<()> {
+    let dir = tempdir()?;
+    let path = delete_mode(dir.path())?;
+    let original = fs::read(&path)?;
+    let first = dir.path().join("memory.sqlite.v5.bak");
+    let second = dir.path().join("memory.sqlite.v5.2.bak");
+    let third = dir.path().join("memory.sqlite.v5.3.bak");
+    fs::write(&first, &original)?;
+    fs::write(&third, &original)?;
+    config::fs::set_private_file(&first)?;
+    config::fs::set_private_file(&third)?;
+    let sidecar = dir.path().join("memory.sqlite.v5.bak-wal");
+    fs::write(sidecar, "unverified sidecar")?;
+
+    let mut reported = None;
+    let status = migrate::sqlite_with_backup(&path, |path| reported = Some(path.to_path_buf()))?;
+    assert_eq!(status.current, memory_sqlite::SCHEMA_VERSION);
+    assert_eq!(reported.as_deref(), Some(third.as_path()));
+    assert!(!second.try_exists()?);
+    assert_eq!(fs::read(&third)?, original);
+    Ok(())
+}
+
+#[test]
+fn a_hard_link_to_the_live_database_is_never_reused_as_a_backup() -> TestResult<()> {
+    let dir = tempdir()?;
+    let path = delete_mode(dir.path())?;
+    let original = fs::read(&path)?;
+    config::fs::set_private_file(&path)?;
+    let link = dir.path().join("memory.sqlite.v5.bak");
+    fs::hard_link(&path, &link)?;
+
+    let status = migrate::sqlite(&path)?;
+    assert_eq!(status.current, memory_sqlite::SCHEMA_VERSION);
+    let backup = dir.path().join("memory.sqlite.v5.2.bak");
+    assert_eq!(fs::read(&backup)?, original);
+    assert_eq!(migrate::sqlite_status(&link)?.current, status.current);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn a_long_database_path_can_publish_its_backup() -> TestResult<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+
+    const DATABASE: &str = "memory.sqlite";
+    const PATH_LENGTH: usize = 249;
+    let dir = tempdir()?;
+    let root = config::fs::canonical_path(dir.path())?;
+    let padding = PATH_LENGTH
+        .checked_sub(root.as_os_str().encode_wide().count() + DATABASE.len() + 2)
+        .ok_or("temporary root is too long to construct a 249-character database path")?;
+    let parent = root.join("p".repeat(padding));
+    fs::create_dir(&parent)?;
+    let path = parent.join(DATABASE);
+    assert_eq!(path.as_os_str().encode_wide().count(), PATH_LENGTH);
+    let original = fs::read(common::recording("upgrade-v5.sqlite"))?;
+    fs::write(&path, &original)?;
+
+    let mut reported = None;
+    let status = migrate::sqlite_with_backup(&path, |path| reported = Some(path.to_path_buf()))?;
+    assert_eq!(status.current, memory_sqlite::SCHEMA_VERSION);
+    let backup = parent.join("memory.sqlite.v5.bak");
+    assert_eq!(reported.as_deref(), Some(backup.as_path()));
+    assert_eq!(fs::read(&backup)?, original);
+    assert_eq!(migrate::sqlite_status(&backup)?.current, 5);
     Ok(())
 }
 

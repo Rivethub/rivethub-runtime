@@ -105,12 +105,27 @@ pub(crate) async fn run(
         Target::Sqlite(path) => {
             let label = format!("sqlite {}", path.display());
             let foreign_path = path.clone();
-            let status = tokio::task::spawn_blocking(move || match args.command {
-                DbCommand::Migrate => migrate::sqlite(&path),
-                DbCommand::Status => migrate::sqlite_status(&path),
+            let (status, backup) = tokio::task::spawn_blocking(move || {
+                let mut backup = None;
+                let status = match args.command {
+                    DbCommand::Migrate => migrate::sqlite_with_backup(&path, |saved| {
+                        backup = Some(saved.to_path_buf());
+                    }),
+                    DbCommand::Status => migrate::sqlite_status(&path),
+                };
+                (status, backup)
             })
-            .await?
-            .map_err(Error::Migrate)?;
+            .await?;
+            let status = status.map_err(Error::Migrate);
+            if let Some(backup) = backup {
+                stderr = format!("{stderr}SQLite backup saved at {}\n", backup.display());
+                if let Err(error) = &status {
+                    let mut report = Report::failure(error);
+                    report.stderr.insert_str(0, &stderr);
+                    return Ok(report);
+                }
+            }
+            let status = status?;
             let foreign = match args.command {
                 DbCommand::Status => sqlite_foreign_line(&foreign_path).await?,
                 DbCommand::Migrate => String::new(),

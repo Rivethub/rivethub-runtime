@@ -18,6 +18,7 @@ libraries = [{ path = "lints" }]
 age = { version = "0.13.0", default-features = false, features = ["legacy"] }
 agent-client-protocol = "5.3"
 async-trait = "0.1"
+atomicwrites = "0.4.4"
 axum = { version = "0.8", features = ["ws", "macros"] }
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm"] }
 base64 = "0.23"

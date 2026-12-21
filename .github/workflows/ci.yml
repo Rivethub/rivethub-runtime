@@ -136,6 +136,8 @@ jobs:
           cargo nextest run --locked --no-fail-fast \
             -p memory-sqlite -p cli -p rivethub \
             -E 'not (test(search_parity) | test(trigrams::parity) | (package(cli) & (test(memory::transfer) | test(/^bundle_import::/) | test(/^cleanup_guard::/) | test(/^db::/) | test(/^maintenance_/) | test(/^memory::/) | test(/^memory_bundle::/) | test(/^memory_jobs/) | test(/^migrate_binary::/) | test(/^share::/) | test(/^share_hub::/) | test(/^wiki_/) | test(/^worker_pause::/))) | (package(rivethub) & (test(composition::identities::tests) | test(/^capture_settlement::/) | test(/^cli_provider::worker::/) | test(/^db_resilience::/) | test(/^doctor::/) | test(/^e2e::/) | test(/^entity_pages::/) | test(/^mcp_memory::/) | test(/^node_name::/) | test(/^roots::/) | test(/^team::/) | test(/^team_recall::/) | test(/^top_down_summarizer::/) | test(/^topics::/) | test(/^wiki::/))))'
+      - name: SQLite migration recovery tests
+        run: cargo test --locked -p migrate --lib --test schema --test upgrade_resume
       - name: Smoke test rh.exe without WSL
         run: |
           smoke=$(cygpath -m "$RUNNER_TEMP/smoke")

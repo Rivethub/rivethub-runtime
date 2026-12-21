@@ -44,7 +44,7 @@ pub enum Error {
     },
     #[error("the memory schema version {found} is not supported by this build")]
     Unsupported { found: i64 },
-    #[error("copying {path} to {backup} failed")]
+    #[error("backing up {path} to {backup} failed: {source}")]
     Backup {
         path: PathBuf,
         backup: PathBuf,
@@ -53,6 +53,8 @@ pub enum Error {
     },
     #[error("a backup already exists at {path} — refusing to replace it")]
     BackupExists { path: PathBuf },
+    #[error("another SQLite migration is running for {path} — wait for it to finish and try again")]
+    MigrationBusy { path: PathBuf },
     #[error(
         "{path} is in use, so its backup would miss recent changes — stop whatever has it open and try again"
     )]

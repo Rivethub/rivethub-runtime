@@ -363,6 +363,7 @@ async fn bundle_dry_run_lists_each_session_with_its_owner_and_writes_nothing() {
     let node = node(&[]);
     let sqlite = sqlite_with_two_owners(node.directory.path());
     let before = std::fs::read(&sqlite).expect("database bytes");
+    let before_listing = listing(node.directory.path());
 
     let report = run(
         &[
@@ -387,10 +388,7 @@ async fn bundle_dry_run_lists_each_session_with_its_owner_and_writes_nothing() {
          would bundle 4 sessions from ben, dana; nothing written\n"
     );
     assert_eq!(std::fs::read(&sqlite).expect("database bytes"), before);
-    assert_eq!(
-        listing(node.directory.path()),
-        ["memory.sqlite", "users.json"]
-    );
+    assert_eq!(listing(node.directory.path()), before_listing);
 }
 
 fn listing(directory: &Path) -> Vec<String> {
@@ -417,6 +415,9 @@ async fn bundle_leaves_a_users_tmp_file_alone_and_no_temporary_behind() {
     let out_text = out.display().to_string();
     let neighbour = node.directory.path().join("s.json.tmp");
     std::fs::write(&neighbour, "precious user data").expect("neighbour");
+    let mut expected_listing = listing(node.directory.path());
+    expected_listing.push("s.json".to_owned());
+    expected_listing.sort();
 
     let report = run(
         &["memory", "bundle", "--out", &out_text, "--sqlite", &sqlite],
@@ -429,10 +430,7 @@ async fn bundle_leaves_a_users_tmp_file_alone_and_no_temporary_behind() {
         std::fs::read_to_string(&neighbour).expect("neighbour kept"),
         "precious user data"
     );
-    assert_eq!(
-        listing(node.directory.path()),
-        ["memory.sqlite", "s.json", "s.json.tmp", "users.json"]
-    );
+    assert_eq!(listing(node.directory.path()), expected_listing);
 }
 
 #[tokio::test]
@@ -442,6 +440,7 @@ async fn bundle_refuses_a_directory_out_and_writes_nothing() {
     let out = node.directory.path().join("outdir");
     std::fs::create_dir(&out).expect("outdir");
     let out_text = out.display().to_string();
+    let before_listing = listing(node.directory.path());
 
     let report = run(
         &["memory", "bundle", "--out", &out_text, "--sqlite", &sqlite],
@@ -454,10 +453,7 @@ async fn bundle_refuses_a_directory_out_and_writes_nothing() {
         report.stderr,
         format!("Error: --out {out_text} is a directory; name the bundle file\n")
     );
-    assert_eq!(
-        listing(node.directory.path()),
-        ["memory.sqlite", "outdir", "users.json"]
-    );
+    assert_eq!(listing(node.directory.path()), before_listing);
     assert_eq!(listing(&out), Vec::<String>::new());
 }
 

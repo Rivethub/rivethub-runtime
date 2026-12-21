@@ -3,6 +3,44 @@ use std::path::Path;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn a_second_process_cannot_upgrade_while_the_first_holds_its_backup() -> TestResult {
+    const TARGET: &str = "RIVETHUB_TEST_MIGRATION_LOCK_TARGET";
+    const TEST: &str = "a_second_process_cannot_upgrade_while_the_first_holds_its_backup";
+    if let Some(target) = config::Environment::from_process().get(TARGET) {
+        let path = std::path::PathBuf::from(target);
+        match migrate::sqlite(&path) {
+            Err(migrate::Error::MigrationBusy { path: reported }) => assert_eq!(reported, path),
+            other => return Err(format!("expected a busy migration, got {other:?}").into()),
+        }
+        return Ok(());
+    }
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("memory.sqlite");
+    std::fs::copy(
+        testkit::paths::recording("memory-sqlite/upgrade-v5.sqlite"),
+        &path,
+    )?;
+    let mut child = std::process::Command::new(std::env::current_exe()?);
+    child
+        .args(["--exact", TEST])
+        .env(TARGET, dir.path().join(".").join("memory.sqlite"));
+    let mut contender = None;
+    let status = migrate::sqlite_with_backup(&path, |_| contender = Some(child.output()));
+    let output = contender.ok_or("upgrade never reached the backup callback")??;
+    assert!(
+        output.status.success(),
+        "contending migration failed the lock check: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(status?.current, memory_sqlite::SCHEMA_VERSION);
+    assert_eq!(migrate::sqlite(&path)?.pending, 0);
+    assert!(!dir.path().join("memory.sqlite.v5.2.bak").try_exists()?);
+    Ok(())
+}
+
+#[test]
 fn an_interrupted_upgrade_resumes_from_the_last_finished_step() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("memory.sqlite");
@@ -42,7 +80,10 @@ fn definitions(path: &Path) -> rusqlite::Result<Vec<(String, String, String)>> {
          FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name, type",
     )?;
     let mut found: Vec<(String, String, String)> = objects
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .query_map([], |row| {
+            let sql: String = row.get(2)?;
+            Ok((row.get(0)?, row.get(1)?, sql.replace("\r\n", "\n")))
+        })?
         .collect::<rusqlite::Result<_>>()?;
     let mut columns = conn.prepare(
         "SELECT m.name, c.name, c.type || ' ' || c.\"notnull\" || ' ' || coalesce(c.dflt_value, '') || ' ' || c.pk
@@ -67,18 +108,22 @@ fn the_backup_holds_changes_still_in_the_write_ahead_log() -> TestResult {
     let holder = rusqlite::Connection::open(&path)?;
     holder.execute_batch("PRAGMA journal_mode = wal; PRAGMA wal_autocheckpoint = 0;")?;
     let writer = rusqlite::Connection::open(&path)?;
-    writer.execute_batch("PRAGMA wal_autocheckpoint = 0; CREATE TABLE late_note (body TEXT)")?;
+    writer.execute_batch(
+        "PRAGMA wal_autocheckpoint = 0; CREATE TABLE late_note (body TEXT);
+         INSERT INTO late_note VALUES ('committed before the backup');",
+    )?;
     drop(writer);
     assert!(std::fs::metadata(dir.path().join("memory.sqlite-wal"))?.len() > 0);
     migrate::sqlite(&path)?;
     drop(holder);
-    let backup = rusqlite::Connection::open(dir.path().join("memory.sqlite.v5.bak"))?;
-    let kept: i64 = backup.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE name = 'late_note'",
-        [],
-        |row| row.get(0),
-    )?;
-    assert_eq!(kept, 1);
+    let restored = dir.path().join("restored.sqlite");
+    std::fs::copy(dir.path().join("memory.sqlite.v5.bak"), &restored)?;
+    assert_eq!(user_version(&restored)?, 5);
+    let backup = rusqlite::Connection::open(&restored)?;
+    let kept: String = backup.query_row("SELECT body FROM late_note", [], |row| row.get(0))?;
+    assert_eq!(kept, "committed before the backup");
+    let integrity: String = backup.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    assert_eq!(integrity, "ok");
     Ok(())
 }
 
