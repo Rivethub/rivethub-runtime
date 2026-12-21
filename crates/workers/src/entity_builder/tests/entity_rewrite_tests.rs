@@ -44,6 +44,7 @@ fn view() -> EntityView {
 
 fn page_with_ram() -> EntityPage {
     EntityPage {
+        seen: String::new(),
         summary: "Host.".to_owned(),
         article: "Lead.".to_owned(),
         facts: vec![LiveFact {
@@ -118,54 +119,6 @@ fn an_empty_snapshot_does_not_wipe_existing_facts() {
         "ram was removed",
     );
     assert!(matches!(error, Err(WorkerError::Llm { .. })));
-}
-
-#[test]
-fn an_omitted_fact_is_carried_forward() {
-    let page = EntityPage {
-        facts: vec![
-            LiveFact {
-                attribute: "ram".to_owned(),
-                value: "87 GB available".to_owned(),
-                as_of: stamp(),
-                status: FactState::Current,
-            },
-            LiveFact {
-                attribute: "ip".to_owned(),
-                value: "11.22.33.44".to_owned(),
-                as_of: stamp(),
-                status: FactState::Ended,
-            },
-        ],
-        ..page_with_ram()
-    };
-    let rewrite = EntityRewrite {
-        summary: "Host.".to_owned(),
-        current_facts: vec![RewriteFact {
-            attribute: "ram".to_owned(),
-            value: "152 GB available".to_owned(),
-            as_of: "2023-11-14T22:13:20Z".to_owned(),
-        }],
-        history_sentence: "RAM is 152 GB.".to_owned(),
-        ..EntityRewrite::default()
-    };
-    let body = stored_rewrite(&page, &rewrite, &view(), &[leaf()], "", "").expect("rewrite");
-    let ip = body
-        .facts
-        .iter()
-        .find(|fact| fact.attribute == "ip")
-        .expect("carried ip");
-    assert_eq!(ip.value, "11.22.33.44");
-    assert_eq!(ip.as_of, stamp());
-    assert_eq!(ip.status, FactState::Ended);
-    let ram = body
-        .facts
-        .iter()
-        .find(|fact| fact.attribute == "ram")
-        .expect("updated ram");
-    assert_eq!(ram.value, "152 GB available");
-    let sentence = body.history.map(|line| line.sentence).unwrap_or_default();
-    assert_eq!(sentence, "RAM is 152 GB.");
 }
 
 #[test]

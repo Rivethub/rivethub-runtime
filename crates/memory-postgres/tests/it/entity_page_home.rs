@@ -983,6 +983,7 @@ async fn seed_topic(
 fn rewrite(leaf: Uuid, conversation: Uuid, owner: &str) -> StoredRewrite {
     let session_at = at("2026-11-07T00:00:00Z");
     StoredRewrite {
+        seen: None,
         summary: "GPU host.".to_owned(),
         article: "Lead.".to_owned(),
         facts: Vec::new(),

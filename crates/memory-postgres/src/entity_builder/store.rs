@@ -30,7 +30,6 @@ use kernel::wiki::entity_pass::TranscriptMessage;
 use kernel::wiki::entity_pass::TypeBrief;
 use kernel::wiki::entity_pass::compact_key;
 use pgvector::HalfVector;
-use sqlx::Connection;
 use sqlx::Postgres;
 use sqlx::Transaction;
 use uuid::Uuid;
@@ -54,7 +53,6 @@ use super::lease::PgLease;
 use super::lease::entity_home;
 use super::lease::finish_page_write;
 use super::lease::hold_payload;
-use super::lease::ignore_idle_timeout;
 use super::lease::publish_current_page;
 use super::lease::release_page;
 use super::rewrite::write_history;
@@ -255,37 +253,31 @@ impl EntityStore for PostgresMemory {
         prose: &EntityProse,
         now: Timestamp,
     ) -> Result<PublishOutcome, EntityStoreError> {
-        let mut conn = self.pool.acquire().await.map_err(query_error)?.detach();
-        let home = entity_home(&mut conn, view.id, self.wiki_primary()).await?;
-        let mut tx = conn.begin().await.map_err(query_error)?;
-        lock_view(&mut tx, view).await?;
+        let home = {
+            let mut conn = self.pool.acquire().await.map_err(query_error)?;
+            entity_home(&mut conn, view.id, self.wiki_primary()).await?
+        };
         let directory = self.wiki_home(&home.directory).map_err(store_error)?;
         let mut repository = WikiRepository::new(directory).lock().await?;
-        let published =
-            publish_current_page(&mut tx, &mut repository, view, &home, prose, now).await;
+        let mut tx = match self.pool.begin().await {
+            Ok(tx) => tx,
+            Err(error) => return release_page(repository, Err(query_error(error))).await,
+        };
+        let published = async {
+            lock_view(&mut tx, view).await?;
+            publish_current_page(&mut tx, &mut repository, view, &home, prose, now).await
+        }
+        .await;
         let published = finish_page_write(tx, published).await;
-        drop(conn);
         release_page(repository, published).await
     }
 
     async fn lease_entity(&self, id: Uuid) -> Result<Box<dyn EntityLease>, EntityStoreError> {
-        let options = self.pool.connect_options();
-        let mut conn = sqlx::PgConnection::connect_with(options.as_ref())
-            .await
-            .map_err(query_error)?;
-        crate::scope::apply(&mut conn).await.map_err(query_error)?;
-        ignore_idle_timeout(&mut conn).await;
-        let key = format!("id:{id}");
-        sqlx::query("SELECT pg_advisory_lock($1, hashtext($2))")
-            .bind(ENTITY_LOCK_CLASS)
-            .bind(&key)
-            .execute(&mut conn)
-            .await
-            .map_err(query_error)?;
+        let mut conn = self.pool.acquire().await.map_err(query_error)?;
         let home = entity_home(&mut conn, id, self.wiki_primary()).await?;
         let directory = self.wiki_home(&home.directory).map_err(store_error)?;
         Ok(Box::new(PgLease {
-            conn: Some(conn),
+            pool: self.pool.clone(),
             id,
             home,
             directory,

@@ -5,7 +5,6 @@ use kernel::facts::FactStore;
 use kernel::facts::FactValue;
 use kernel::facts::NewClaim;
 use kernel::facts::Said;
-use kernel::facts::SessionLink;
 use kernel::facts::facts_as_of;
 use kernel::memory::{MemoryStore, NewSummary, SummaryKind, SummaryStore};
 use kernel::topics::NewTopic;
@@ -175,21 +174,17 @@ where
         vec![&first],
     )?;
     let mut links = vec![
-        SessionLink {
-            entity: host.id,
-            session: first.clone(),
-        },
-        SessionLink {
-            entity: host.id,
-            session: second.clone(),
-        },
-        SessionLink {
-            entity: person.id,
-            session: first.clone(),
-        },
+        (host.id, first.clone()),
+        (host.id, second.clone()),
+        (person.id, first.clone()),
     ];
     links.sort();
-    let mut stored = store.session_links().await?;
+    let mut stored: Vec<_> = store
+        .session_links()
+        .await?
+        .into_iter()
+        .map(|link| (link.entity, link.session))
+        .collect();
     stored.sort();
     same("sessions link entities", stored, links)?;
     let missing = SessionKey::from(session("00000000-0000-4000-8000-0000000000f3")?);

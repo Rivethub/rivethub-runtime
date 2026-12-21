@@ -1,12 +1,14 @@
 use jiff::Timestamp;
 use std::collections::HashMap;
 
+use kernel::facts::Author;
 use kernel::facts::Evidence;
 use kernel::facts::FactKey;
 use kernel::facts::FactValue;
 use kernel::facts::NewClaim;
 use kernel::facts::Said;
-use kernel::facts::facts_as_of;
+use kernel::facts::StoredClaim;
+use kernel::facts::adds_nothing;
 use kernel::owner::Owner;
 use kernel::topics::TopicId;
 use kernel::wiki::entity_pass::EntityStoreError;
@@ -20,6 +22,7 @@ use sqlx::Transaction;
 use uuid::Uuid;
 use wire::session_id::SessionKey;
 
+use crate::fact_repeats;
 use crate::facts;
 
 pub(super) struct CurrentFacts {
@@ -31,29 +34,36 @@ pub(super) async fn current_facts(
     conn: &mut PgConnection,
     entity: Uuid,
 ) -> Result<CurrentFacts, EntityStoreError> {
-    let claims = facts::claims_on(conn, entity).await.map_err(fact_error)?;
-    Ok(from_claims(&claims))
+    let values = facts::current_values(&mut *conn, &[entity])
+        .await
+        .map_err(fact_error)?;
+    let fixed = values
+        .iter()
+        .filter(|value| value.pinned)
+        .map(|value| value.key.clone())
+        .collect();
+    let facts = values
+        .into_iter()
+        .map(|value| LiveFact {
+            attribute: value.key,
+            value: value.value,
+            as_of: value.since,
+            status: FactStatus::Current,
+        })
+        .collect();
+    Ok(CurrentFacts { facts, fixed })
 }
 
 pub(super) async fn known_facts(
     pool: &sqlx::PgPool,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, Vec<KnownFact>>, EntityStoreError> {
-    let rows = facts::claims_for(pool, ids).await.map_err(fact_error)?;
-    let mut grouped: HashMap<Uuid, Vec<_>> = HashMap::new();
-    for (topic, claim) in rows {
-        grouped.entry(topic).or_default().push(claim);
-    }
-    let mut facts = HashMap::new();
-    for (topic, claims) in grouped {
-        let current = facts_as_of(&claims, None)
-            .into_iter()
-            .map(|state| KnownFact {
-                attribute: state.key.as_str().to_owned(),
-                value: state.value.as_str().to_owned(),
-            })
-            .collect();
-        facts.insert(topic, current);
+    let mut facts: HashMap<Uuid, Vec<KnownFact>> = HashMap::new();
+    for value in facts::current_values(pool, ids).await.map_err(fact_error)? {
+        facts.entry(value.topic).or_default().push(KnownFact {
+            attribute: value.key,
+            value: value.value,
+        });
     }
     Ok(facts)
 }
@@ -62,20 +72,19 @@ pub(super) async fn latest_values(
     pool: &sqlx::PgPool,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, String>, EntityStoreError> {
-    let rows = facts::claims_for(pool, ids).await.map_err(fact_error)?;
-    let mut grouped: HashMap<Uuid, Vec<_>> = HashMap::new();
-    for (topic, claim) in rows {
-        grouped.entry(topic).or_default().push(claim);
-    }
-    let mut latest = HashMap::new();
-    for (topic, claims) in grouped {
-        let mut states = facts_as_of(&claims, None);
-        states.sort_by(|left, right| right.since.cmp(&left.since).then(left.key.cmp(&right.key)));
-        if let Some(state) = states.into_iter().next() {
-            latest.insert(topic, state.value.as_str().to_owned());
+    let mut latest: HashMap<Uuid, facts::CurrentValue> = HashMap::new();
+    for value in facts::current_values(pool, ids).await.map_err(fact_error)? {
+        if latest
+            .get(&value.topic)
+            .is_none_or(|held| value.since > held.since)
+        {
+            latest.insert(value.topic, value);
         }
     }
-    Ok(latest)
+    Ok(latest
+        .into_iter()
+        .map(|(topic, value)| (topic, value.value))
+        .collect())
 }
 
 pub(super) async fn assert_snapshot(
@@ -92,26 +101,54 @@ pub(super) async fn assert_snapshot(
     #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
     let by = Owner::new(owner.to_owned()).ok();
     let now = Timestamp::now();
-    let mut sessions: HashMap<Uuid, SessionKey> = HashMap::new();
-    for fact in snapshot {
-        #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
-        let Ok(key) = FactKey::new(&fact.attribute) else {
-            tracing::info!(attribute = %fact.attribute, "skipped a fact whose key does not fit");
-            continue;
-        };
-        let Some(value) = clipped_value(&fact.value) else {
-            continue;
-        };
-        let session = if let Some(session) = sessions.get(&fact.summary_id) {
-            session.clone()
+    let planned = planned(snapshot);
+    let keys: Vec<String> = planned
+        .iter()
+        .map(|(key, _, _)| key.as_str().to_owned())
+        .collect();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let mut held = fact_repeats::held_claims(&mut *tx, entity, &keys)
+        .await
+        .map_err(query_error)?;
+    let mut sessions: HashMap<Uuid, Source> = HashMap::new();
+    for (key, value, fact) in planned {
+        let source = if let Some(known) = sessions.get_mut(&fact.summary_id) {
+            known
         } else {
-            let session = session_for(tx, fact.summary_id).await?;
-            sessions.insert(fact.summary_id, session.clone());
-            session
+            let found = source_of(tx, entity, fact.summary_id).await?;
+            sessions.entry(fact.summary_id).or_insert(found)
         };
-        if same_claim(tx, entity, key.as_str(), session.as_str(), value.as_str()).await? {
+        let dates_link = source.floor.is_none_or(|floor| fact.as_of < floor);
+        let (session, spaces) = (source.session.clone(), source.spaces.clone());
+        let known = held.entry(key.as_str().to_owned()).or_default();
+        if said_before(&known.claims, session.as_str(), value.as_str()) {
             continue;
         }
+        if !dates_link && !known.summaries.contains(&fact.summary_id) {
+            let stated = StoredClaim {
+                id: Uuid::new_v4(),
+                value: value.as_str().to_owned(),
+                at: fact.as_of,
+                recorded_at: now,
+                author: Author::Session {
+                    session: session.as_str().to_owned(),
+                    settled: true,
+                    owner: owner.to_owned(),
+                    spaces,
+                },
+                kept: false,
+            };
+            if adds_nothing(&known.claims, &stated) {
+                continue;
+            }
+            known.claims.push(stated);
+            known.summaries.push(fact.summary_id);
+        }
+        source.floor = Some(
+            source
+                .floor
+                .map_or(fact.as_of, |floor| floor.min(fact.as_of)),
+        );
         let claim = NewClaim {
             entity: TopicId::from_uuid(entity),
             key,
@@ -129,53 +166,58 @@ pub(super) async fn assert_snapshot(
             .await
             .map_err(fact_error)?;
     }
+    fact_repeats::drop_repeats(tx, entity, &keys)
+        .await
+        .map_err(query_error)?;
     Ok(())
 }
 
-fn from_claims(claims: &[kernel::facts::Claim]) -> CurrentFacts {
-    let states = facts_as_of(claims, None);
-    let fixed = states
-        .iter()
-        .filter(|state| state.pinned)
-        .map(|state| state.key.as_str().to_owned())
-        .collect();
-    let facts = states
-        .into_iter()
-        .map(|state| LiveFact {
-            attribute: state.key.as_str().to_owned(),
-            value: state.value.as_str().to_owned(),
-            as_of: state.since,
-            status: FactStatus::Current,
-        })
-        .collect();
-    CurrentFacts { facts, fixed }
+fn said_before(claims: &[StoredClaim], session: &str, value: &str) -> bool {
+    claims.iter().any(|claim| {
+        claim.value == value
+            && matches!(&claim.author, Author::Session { session: from, .. } if from == session)
+    })
 }
 
-async fn same_claim(
-    conn: &mut PgConnection,
+fn planned(snapshot: &[PreparedFact]) -> Vec<(FactKey, FactValue, &PreparedFact)> {
+    let mut planned = Vec::new();
+    for fact in snapshot {
+        #[cfg_attr(dylint_lib = "rr_lints", expect(fallback))]
+        let Ok(key) = FactKey::new(&fact.attribute) else {
+            tracing::info!(attribute = %fact.attribute, "skipped a fact whose key does not fit");
+            continue;
+        };
+        let Some(value) = clipped_value(&fact.value) else {
+            continue;
+        };
+        planned.push((key, value, fact));
+    }
+    planned
+}
+
+struct Source {
+    session: SessionKey,
+    spaces: Vec<String>,
+    floor: Option<Timestamp>,
+}
+
+async fn source_of(
+    tx: &mut Transaction<'_, Postgres>,
     entity: Uuid,
-    key: &str,
-    session: &str,
-    value: &str,
-) -> Result<bool, EntityStoreError> {
-    let found: Option<i32> = sqlx::query_scalar(
-        "SELECT 1
-           FROM rh_entity_fact_claims c
-           JOIN rh_entity_facts f ON f.id = c.fact_id
-          WHERE f.topic_id = $1
-            AND f.key = $2
-            AND c.session_id = $3
-            AND c.value = $4
-          LIMIT 1",
-    )
-    .bind(entity)
-    .bind(key)
-    .bind(session)
-    .bind(value)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(query_error)?;
-    Ok(found.is_some())
+    summary: Uuid,
+) -> Result<Source, EntityStoreError> {
+    let session = session_for(tx, summary).await?;
+    let spaces = fact_repeats::session_spaces(&mut *tx, session.as_str())
+        .await
+        .map_err(query_error)?;
+    let floor = fact_repeats::link_floor(&mut *tx, entity, session.as_str(), summary)
+        .await
+        .map_err(query_error)?;
+    Ok(Source {
+        session,
+        spaces,
+        floor,
+    })
 }
 
 async fn session_for(

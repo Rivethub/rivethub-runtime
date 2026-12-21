@@ -96,6 +96,24 @@ const SUMMARY_INDEXES: [(&str, &str, &str); 2] = [
     ),
 ];
 
+const FACT_ORDER: i64 = 88;
+const FACT_ORDER_INDEXES: [(&str, &str, &str); 2] = [
+    (
+        "rh_entity_fact_claims_order",
+        "DROP INDEX CONCURRENTLY rh_entity_fact_claims_order",
+        "CREATE INDEX CONCURRENTLY rh_entity_fact_claims_order
+         ON rh_entity_fact_claims (fact_id, at DESC, recorded_at DESC, id DESC)",
+    ),
+    (
+        "rh_entity_fact_claims_yours",
+        "DROP INDEX CONCURRENTLY rh_entity_fact_claims_yours",
+        "CREATE INDEX CONCURRENTLY rh_entity_fact_claims_yours
+         ON rh_entity_fact_claims (fact_id, at DESC, recorded_at DESC, id DESC)
+         WHERE actor = 'you'",
+    ),
+];
+const FACT_ORDER_RETIRED: &str = "DROP INDEX CONCURRENTLY IF EXISTS rh_entity_fact_claims_fact";
+
 pub async fn postgres_apply(mut conn: PoolConnection<Postgres>) -> Result<(), Error> {
     conn.close_on_drop();
     apply(&mut conn).await.map_err(Error::PostgresMigrate)
@@ -116,8 +134,19 @@ async fn apply(conn: &mut PgConnection) -> Result<(), MigrateError> {
         .iter()
         .any(|migration| migration.version == SUMMARY_SCHEMA)
     {
-        prepare_summary_indexes(conn).await?;
+        prepare_indexes(conn, &SUMMARY_INDEXES).await?;
         apply_summary_schema(&migrator, conn).await?;
+    }
+    migrator
+        .run_direct(Some(FACT_ORDER - 1), conn, false)
+        .await?;
+    let applied = conn.list_applied_migrations("_sqlx_migrations").await?;
+    if !applied
+        .iter()
+        .any(|migration| migration.version == FACT_ORDER)
+    {
+        prepare_indexes(conn, &FACT_ORDER_INDEXES).await?;
+        sqlx::query(FACT_ORDER_RETIRED).execute(&mut *conn).await?;
     }
     migrator.run_direct(None, conn, false).await?;
     conn.unlock().await
@@ -140,11 +169,14 @@ async fn apply_summary_schema(
     }
 }
 
-async fn prepare_summary_indexes(conn: &mut PgConnection) -> Result<(), MigrateError> {
+async fn prepare_indexes(
+    conn: &mut PgConnection,
+    indexes: &[(&'static str, &'static str, &'static str)],
+) -> Result<(), MigrateError> {
     sqlx::query("SET max_parallel_maintenance_workers = 0")
         .execute(&mut *conn)
         .await?;
-    for (name, drop, create) in SUMMARY_INDEXES {
+    for &(name, drop, create) in indexes {
         let valid: Option<bool> = sqlx::query_scalar(
             "SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass($1)",
         )

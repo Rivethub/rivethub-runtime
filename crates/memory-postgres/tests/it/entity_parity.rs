@@ -186,21 +186,56 @@ async fn entity_merge_binds_an_unbound_survivor(pool: PgPool) -> TestResult {
 }
 
 #[sqlx::test(migrator = "migrate::POSTGRES")]
-async fn entity_rewrite_lease_waits_across_connections(pool: PgPool) -> TestResult {
+async fn entity_rewrites_read_side_by_side_and_refuse_a_stale_page(pool: PgPool) -> TestResult {
     let directory = tempfile::tempdir()?;
     let store = PostgresMemory::new(pool).with_wiki_directory(directory.path().to_path_buf());
     Scope::Maintenance
-        .run(entities::leases::rewrite_waits_for_page(&store, &store))
+        .run(entities::leases::rewrites_read_side_by_side(&store))
         .await
 }
 
 #[sqlx::test(migrator = "migrate::POSTGRES")]
-async fn entity_merge_waits_for_rewrites_across_connections(pool: PgPool) -> TestResult {
+async fn entity_merge_runs_beside_an_open_rewrite(pool: PgPool) -> TestResult {
     let directory = tempfile::tempdir()?;
     let store = PostgresMemory::new(pool).with_wiki_directory(directory.path().to_path_buf());
     Scope::Maintenance
-        .run(entities::leases::merge_waits_for_both_entities(
-            &store, &store,
-        ))
+        .run(entities::leases::merge_runs_beside_an_open_rewrite(&store))
+        .await
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn entity_mention_keeps_a_read_page_current_and_a_fact_write_does_not(
+    pool: PgPool,
+) -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let store = PostgresMemory::new(pool).with_wiki_directory(directory.path().to_path_buf());
+    Scope::Maintenance
+        .run(
+            entities::leases::a_mention_keeps_a_read_page_current_and_a_fact_write_does_not(&store),
+        )
+        .await
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn entity_rewrite_never_overwrites_prose_it_did_not_read(pool: PgPool) -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let store = PostgresMemory::new(pool).with_wiki_directory(directory.path().to_path_buf());
+    Scope::Maintenance
+        .run(entities::leases::a_rewrite_never_overwrites_prose_it_did_not_read(&store))
+        .await
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn entity_merge_during_a_rewrite_of_the_absorbed_entity_retries_the_job(
+    pool: PgPool,
+) -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let store = PostgresMemory::new(pool).with_wiki_directory(directory.path().to_path_buf());
+    Scope::Maintenance
+        .run(
+            entities::leases::a_merge_during_a_rewrite_of_the_absorbed_entity_retries_the_job(
+                &store,
+            ),
+        )
         .await
 }

@@ -3,6 +3,7 @@ use crate::error::Error;
 use crate::search::ArmRow;
 use crate::search::TagFilter;
 use crate::search::{SearchOptions, SearchRead};
+use crate::search_lanes::{Half, Inputs, vector_plan};
 use crate::search_sql::ArmContext;
 use crate::search_sql::push_embedded_semantic;
 use crate::search_sql::push_scope_conditions;
@@ -38,61 +39,62 @@ impl SearchRead<'_> {
         query_vector: &[f32],
         ef_search: u64,
     ) -> Result<Vec<ArmRow>, Error> {
-        use SearchTable::{Legacy, Message};
-        let vector = HalfVector::from_f32_slice(query_vector);
-        let context = ArmContext {
+        let units = vector_plan(options.scope, ef_search);
+        let inputs = Inputs {
             options,
             tag_filter,
-            patience: crate::search_literal::Patience::Asked,
+            query: Some(query_vector),
         };
-        let messages = matches!(options.scope, MemoryScope::Messages | MemoryScope::Both);
-        let summaries = matches!(options.scope, MemoryScope::Summaries | MemoryScope::Both);
-        crate::search::tune_hnsw(&mut self.tx, ef_search).await?;
-        let mut rows = if messages {
-            let parents = vector_table(&mut self.tx, &context, &vector, Message).await?;
-            let chunks = self.chunk_arm_rows(&context, &vector).await?;
-            merge_chunk_arm(parents, chunks)
-        } else {
-            Vec::new()
-        };
-        if summaries {
-            let mut summary_rows = vector_table(&mut self.tx, &context, &vector, Legacy).await?;
-            let mut passages = passage_vector(&mut self.tx, &context, &vector).await?;
+        self.run_plan(&units, &inputs).await?.vector()
+    }
+}
+
+pub(crate) async fn vector_half(
+    tx: &mut sqlx::PgConnection,
+    memory: &crate::PostgresMemory,
+    context: &ArmContext<'_>,
+    query_vector: &[f32],
+    ef_search: u64,
+    half: Half,
+) -> Result<Vec<ArmRow>, Error> {
+    use SearchTable::{Legacy, Message};
+    let vector = HalfVector::from_f32_slice(query_vector);
+    crate::search::tune_hnsw(&mut *tx, ef_search).await?;
+    match half {
+        Half::Messages => {
+            let parents = vector_table(&mut *tx, context, &vector, Message).await?;
+            let chunks = chunk_arm_rows(tx, memory, context, &vector).await?;
+            Ok(merge_chunk_arm(parents, chunks))
+        }
+        Half::Summaries => {
+            let mut summary_rows = vector_table(&mut *tx, context, &vector, Legacy).await?;
+            let mut passages = passage_vector(&mut *tx, context, &vector).await?;
             if !passages.is_empty() {
                 summary_rows.append(&mut passages);
                 summary_rows.sort_by(|a, b| b.arm_score.total_cmp(&a.arm_score));
-                summary_rows.truncate(usize::try_from(hybrid_pool(options.limit))?);
+                summary_rows.truncate(usize::try_from(hybrid_pool(context.options.limit))?);
             }
-            rows.extend(summary_rows);
+            Ok(summary_rows)
         }
-        rows.sort_by(|a, b| {
-            b.arm_score
-                .total_cmp(&a.arm_score)
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        Ok(rows)
     }
+}
 
-    async fn chunk_arm_rows(
-        &mut self,
-        context: &ArmContext<'_>,
-        vector: &HalfVector,
-    ) -> Result<Vec<ArmRow>, Error> {
-        let said = said_only(context.options)
-            && self
-                .memory
-                .backfills
-                .done(&mut *self.tx, Backfill::ChunkSaid)
-                .await?;
-        let mut query = QueryBuilder::new("");
-        push_chunk_arm(&mut query, context, vector, said);
-        let fetched = query
-            .build_query_as::<ArmSqlRow>()
-            .fetch_all(&mut *self.tx)
-            .await
-            .map_err(|source| Error::operation("chunk search", source))?;
-        fetched.into_iter().map(|row| row.into_arm(true)).collect()
-    }
+async fn chunk_arm_rows(
+    tx: &mut sqlx::PgConnection,
+    memory: &crate::PostgresMemory,
+    context: &ArmContext<'_>,
+    vector: &HalfVector,
+) -> Result<Vec<ArmRow>, Error> {
+    let said =
+        said_only(context.options) && memory.backfills.done(&mut *tx, Backfill::ChunkSaid).await?;
+    let mut query = QueryBuilder::new("");
+    push_chunk_arm(&mut query, context, vector, said);
+    let fetched = query
+        .build_query_as::<ArmSqlRow>()
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|source| Error::operation("chunk search", source))?;
+    fetched.into_iter().map(|row| row.into_arm(true)).collect()
 }
 
 fn push_chunk_arm(

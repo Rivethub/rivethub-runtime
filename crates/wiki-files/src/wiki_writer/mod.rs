@@ -428,14 +428,23 @@ async fn read_page(
             if sql_references {
                 references::clear(&mut page);
             }
-            if page.meta.slug != *slug {
+            if !names_file(&page.meta.slug, slug) {
                 return Err(WikiWriteError::SlugMismatch);
             }
+            page.meta.slug = slug.clone();
             Ok(Some(page))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
+}
+
+fn names_file(stored: &WikiSlug, file: &WikiSlug) -> bool {
+    if stored == file {
+        return true;
+    }
+    let stored = normalize_slug(stored.as_ref());
+    !stored.is_empty() && stored == normalize_slug(file.as_ref())
 }
 
 async fn store_page(root: &Path, page: &WikiPage) -> Result<String, WikiWriteError> {

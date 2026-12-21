@@ -32,6 +32,7 @@ impl EntityLease for Lease {
             let view = pages::view(conn, id)?;
             let prose = pages::load_prose(conn, &view)?;
             Ok(EntityPage {
+                seen: String::new(),
                 summary: prose.summary,
                 article: prose_article(&prose.article),
                 facts: current.facts,

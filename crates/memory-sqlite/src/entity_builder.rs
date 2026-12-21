@@ -4,6 +4,7 @@ mod filed;
 mod identity;
 mod known;
 mod lease;
+mod links;
 mod locks;
 mod merge;
 mod pages;

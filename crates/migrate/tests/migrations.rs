@@ -319,13 +319,17 @@ async fn a_session_keeps_one_startup_context(pool: PgPool) -> TestResult {
 }
 
 async fn migrate_through_75(pool: &PgPool) -> TestResult {
-    let first_top_down = POSTGRES
+    migrate_through(pool, 75).await
+}
+
+async fn migrate_through(pool: &PgPool, last: i64) -> TestResult {
+    let first_pending = POSTGRES
         .migrations
-        .partition_point(|migration| migration.version < 76);
+        .partition_point(|migration| migration.version <= last);
     let legacy = POSTGRES
         .migrations
-        .get(..first_top_down)
-        .ok_or("missing migrations through 75")?;
+        .get(..first_pending)
+        .ok_or("missing migrations")?;
     let before = sqlx::migrate::Migrator {
         migrations: std::borrow::Cow::Borrowed(legacy),
         ..sqlx::migrate::Migrator::DEFAULT
@@ -656,4 +660,51 @@ fn ledger_counts(conn: &rusqlite::Connection) -> rusqlite::Result<(i64, i64, i64
         |row| row.get(0),
     )?;
     Ok((dead, queued, counted))
+}
+
+#[sqlx::test(migrations = false)]
+async fn claim_order_indexes_build_concurrently_on_a_populated_table(pool: PgPool) -> TestResult {
+    migrate_through(&pool, 87).await?;
+    sqlx::raw_sql(
+        "INSERT INTO rh_topics (id, kind, slug, name, created_at, updated_at, owner_user_id)
+         VALUES ('00000000-0000-4000-8000-000000000088', 'entity', 'claimbox', 'claimbox', now(), now(), 'alice');
+         INSERT INTO rh_entity_facts (id, topic_id, key, created_at)
+         VALUES ('00000000-0000-4000-8000-000000000089', '00000000-0000-4000-8000-000000000088', 'role', now());
+         INSERT INTO rh_entity_fact_claims (id, fact_id, value, actor, at, recorded_at, owner_user_id)
+         VALUES ('00000000-0000-4000-8000-00000000008a', '00000000-0000-4000-8000-000000000089', 'db', 'you',
+                 now(), now(), 'alice');",
+    )
+    .execute(&pool)
+    .await?;
+    let migration = POSTGRES
+        .migrations
+        .iter()
+        .find(|migration| migration.version == 88)
+        .ok_or("missing migration 88")?;
+    let sql: &'static str = Box::leak(migration.sql.as_str().to_owned().into_boxed_str());
+    let direct = sqlx::raw_sql(sql).execute(&pool).await;
+    assert!(
+        direct.is_err_and(|error| error.to_string().contains("concurrent index preparation")),
+        "0088 must not build an index inside its transaction on a populated table"
+    );
+    assert_eq!(migrate::postgres_pool(&pool).await?.current, latest()?);
+    let indexes: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT c.relname::text, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+          WHERE i.indrelid = 'rh_entity_fact_claims'::regclass AND c.relname LIKE 'rh_entity_fact_claims_%'
+          ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        indexes,
+        [
+            ("rh_entity_fact_claims_order".to_owned(), true),
+            ("rh_entity_fact_claims_pkey".to_owned(), true),
+            ("rh_entity_fact_claims_session".to_owned(), true),
+            ("rh_entity_fact_claims_summary".to_owned(), true),
+            ("rh_entity_fact_claims_yours".to_owned(), true),
+        ],
+        "the ordered indexes replace the old one"
+    );
+    Ok(())
 }

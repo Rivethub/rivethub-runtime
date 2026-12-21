@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use kernel::wiki::page::{
-    CitationKind, WikiPageError, build_wiki_search_text, parse_wiki_page, serialize_wiki_page,
+    CitationKind, WikiPage, WikiPageError, WikiSlug, build_wiki_search_text, parse_wiki_page,
+    serialize_wiki_page,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -134,6 +135,31 @@ fn malformed_pages_are_typed_errors_and_slugs_cannot_name_paths() {
             }
         }
     }
+}
+
+#[test]
+fn a_written_slug_parses_back_to_itself() -> TestResult {
+    let long = "a".repeat(81);
+    for slug in [
+        "马里兰州",
+        "maña",
+        "nestlé-toll-house",
+        long.as_str(),
+        "apple-pie",
+    ] {
+        let page = WikiPage::empty(WikiSlug::try_from(slug.to_owned())?, "Title".to_owned());
+        let parsed = parse_wiki_page(&serialize_wiki_page(&page)?)?;
+        assert_eq!(parsed.meta.slug.as_ref(), slug);
+        assert_eq!(parsed, page, "{slug}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_legacy_free_form_slug_is_normalized() -> TestResult {
+    let page = parse_wiki_page("---\ntitle: x\nslug: Foo Bar\n---\n")?;
+    assert_eq!(page.meta.slug.as_ref(), "foo-bar");
+    Ok(())
 }
 
 #[test]

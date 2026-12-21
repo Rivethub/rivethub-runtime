@@ -601,3 +601,125 @@ async fn common_text_ranks_only_the_newest_five_thousand_matches(pool: PgPool) -
     );
     Ok(())
 }
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn a_hybrid_search_answers_alike_on_one_connection_or_several(pool: PgPool) -> TestResult {
+    seed_four(&pool).await?;
+    capture(
+        &pool,
+        "literal",
+        "deploy_v2 rollback waits for the staging gate",
+    )
+    .await?;
+    seed_all_four(&pool, &FakeProvider::fnv_embeddings(WIDTH)).await?;
+    let read_only = pool
+        .connect_options()
+        .as_ref()
+        .clone()
+        .options([("default_transaction_read_only", "on")]);
+    let several = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(read_only.clone())
+        .await?;
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(read_only)
+        .await?;
+    let search = query("deploy_v2 rollback", SearchMode::Hybrid);
+    let one = wired(&single, FakeProvider::fnv_embeddings(WIDTH))
+        .0
+        .search_outcome_for(&search)
+        .await?
+        .hits;
+    assert!(!one.is_empty(), "{one:?}");
+    let (memory, _) = wired(&several, FakeProvider::fnv_embeddings(WIDTH));
+    let mut forked = 0;
+    for _ in 0..crate::common::FORK_ATTEMPTS {
+        crate::common::warm(&several, 4).await?;
+        let (guard, lines) = testkit::logs::recorded();
+        let hits = memory.search_outcome_for(&search).await?.hits;
+        drop(guard);
+        assert_eq!(hits.len(), one.len(), "{hits:?} vs {one:?}");
+        for (left, right) in hits.iter().zip(&one) {
+            assert_eq!((&left.id, &left.content), (&right.id, &right.content));
+            assert!(
+                (left.score - right.score).abs() < 1e-6,
+                "{left:?} vs {right:?}"
+            );
+        }
+        forked += usize::from(crate::common::forked_parts(&lines) > 0);
+        if forked == crate::common::FORKED_SEARCHES {
+            return Ok(());
+        }
+    }
+    Err(format!("only {forked} searches ran parts on forks").into())
+}
+
+#[sqlx::test(migrator = "migrate::POSTGRES")]
+async fn a_search_held_up_by_a_lock_frees_its_forks_and_answers_alike(pool: PgPool) -> TestResult {
+    seed_four(&pool).await?;
+    capture(
+        &pool,
+        "literal",
+        "deploy_v2 rollback waits for the staging gate",
+    )
+    .await?;
+    seed_all_four(&pool, &FakeProvider::fnv_embeddings(WIDTH)).await?;
+    let lanes = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(8)
+        .connect_with(
+            pool.connect_options()
+                .as_ref()
+                .clone()
+                .options([("default_transaction_read_only", "on")]),
+        )
+        .await?;
+    let memory = Arc::new(wired(&lanes, FakeProvider::fnv_embeddings(WIDTH)).0);
+    let search = query("deploy_v2 rollback", SearchMode::Hybrid);
+    let expected = memory.search_outcome_for(&search).await?.hits;
+    assert!(!expected.is_empty(), "{expected:?}");
+    crate::common::warm(&lanes, 8).await?;
+
+    let mut blocker = pool.begin().await?;
+    sqlx::query("LOCK TABLE rh_summaries IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await?;
+    let searches: Vec<_> = (0..2)
+        .map(|_| {
+            let memory = Arc::clone(&memory);
+            let search = search.clone();
+            tokio::spawn(async move { memory.search_outcome_for(&search).await })
+        })
+        .collect();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks
+                  WHERE NOT granted AND relation = 'rh_summaries'::regclass",
+            )
+            .fetch_one(&pool)
+            .await?;
+            let held = lanes.size() as usize - lanes.num_idle();
+            if waiting == 2 && held == 2 {
+                return Ok::<_, sqlx::Error>(());
+            }
+            #[cfg_attr(
+                dylint_lib = "rr_lints",
+                expect(sleep, reason = "the pool and lock tables have no event to wait on")
+            )]
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| "the held-up searches kept their forks")??;
+    blocker.rollback().await?;
+
+    for answer in futures::future::try_join_all(searches).await? {
+        let hits = answer?.hits;
+        assert_eq!(hits.len(), expected.len(), "{hits:?} vs {expected:?}");
+        for (left, right) in hits.iter().zip(&expected) {
+            assert_eq!((&left.id, &left.content), (&right.id, &right.content));
+        }
+    }
+    Ok(())
+}

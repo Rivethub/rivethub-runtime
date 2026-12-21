@@ -423,6 +423,7 @@ fn host_leaf() -> EntityLeaf {
 
 fn page_with_ram() -> EntityPage {
     EntityPage {
+        seen: String::new(),
         summary: "Host.".to_owned(),
         article: "Lead.".to_owned(),
         facts: vec![LiveFact {
@@ -613,6 +614,68 @@ async fn a_database_error_retries_the_session_without_rewriting_the_applied_enti
 }
 
 #[tokio::test]
+async fn a_page_that_changes_under_every_write_fails_the_job_after_a_checked_retry() {
+    let entity = Uuid::from_u128(21);
+    let store = RetryStore::changing(Uuid::nil(), Change::EveryWrite);
+    let outcome = changing_rewrite(&store, entity).await;
+    assert!(
+        matches!(
+            outcome,
+            Err(WorkerError::EntityStore(EntityStoreError::Changed(id))) if id == entity
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        store.seen().await,
+        [Some("read".to_owned()), Some("read".to_owned())]
+    );
+    assert_eq!(store.applies(entity).await, 0);
+}
+
+#[tokio::test]
+async fn a_merge_during_the_model_call_fails_the_job() {
+    let entity = Uuid::from_u128(22);
+    let store = RetryStore::changing(Uuid::nil(), Change::Merged);
+    let outcome = changing_rewrite(&store, entity).await;
+    assert!(
+        matches!(
+            outcome,
+            Err(WorkerError::EntityStore(EntityStoreError::Changed(id))) if id == entity
+        ),
+        "{outcome:?}"
+    );
+}
+
+async fn changing_rewrite(
+    store: &RetryStore,
+    entity: Uuid,
+) -> Result<Vec<crate::entity_builder::rewrite::StoredPage>, WorkerError> {
+    let provider = NamedModel::default();
+    let queue = FakeJobQueue::default();
+    let mut settings = MatcherSettings::default();
+    settings.embed_url.clear();
+    let cancel = CancellationToken::new();
+    let rewrite = RewriteLimit::default();
+    let env = EntityBuilderEnv {
+        store,
+        provider: &provider,
+        queue: &queue,
+        model: "thinkingcap-flash-next",
+        settings: &settings,
+        rewrite: &rewrite,
+        now: stamp(),
+        cancel: &cancel,
+    };
+    rewrite_touched(
+        &env,
+        &[host_leaf()],
+        &[said_line("busybox is up")],
+        &[named_entity(entity, "busybox")],
+    )
+    .await
+}
+
+#[tokio::test]
 async fn one_rewrite_limit_bounds_model_calls_across_concurrent_sessions() {
     assert_eq!(peak_rewrites(&RewriteLimit::default()).await, 2);
     let three = RewriteLimit::from_config(&rewrite_config(3)).expect("three rewrites");
@@ -623,6 +686,61 @@ async fn one_rewrite_limit_bounds_model_calls_across_concurrent_sessions() {
             format!("entities.rewrite_concurrency must be between 1 and 64, not {rejected}")
         );
     }
+}
+
+#[tokio::test]
+async fn same_entity_rewrites_serialize_without_holding_a_rewrite_permit() {
+    let two = RewriteLimit::from_config(&rewrite_config(2)).expect("two rewrites");
+    let store = RetryStore::new(Uuid::nil());
+    let provider = PeakModel::default();
+    let queue = FakeJobQueue::default();
+    let mut settings = MatcherSettings::default();
+    settings.embed_url.clear();
+    let cancel = CancellationToken::new();
+    let env = EntityBuilderEnv {
+        store: &store,
+        provider: &provider,
+        queue: &queue,
+        model: "thinkingcap-flash-next",
+        settings: &settings,
+        rewrite: &two,
+        now: stamp(),
+        cancel: &cancel,
+    };
+    let leaf = host_leaf();
+    let hot_a = vec![named_entity(Uuid::from_u128(1), "hotbox")];
+    let hot_b = vec![named_entity(Uuid::from_u128(2), "hotbox2")];
+    let other = vec![named_entity(Uuid::from_u128(3), "otherbox")];
+    let msg_a = vec![said_line("hotbox is up")];
+    let msg_b = vec![said_line("hotbox2 is up")];
+    let msg_o = vec![said_line("otherbox is up")];
+    let (a, b, c) = tokio::join!(
+        rewrite_touched(&env, std::slice::from_ref(&leaf), &msg_a, &hot_a),
+        rewrite_touched(&env, std::slice::from_ref(&leaf), &msg_a, &hot_a),
+        rewrite_touched(&env, std::slice::from_ref(&leaf), &msg_a, &hot_a),
+    );
+    assert_eq!(a.expect("first").len(), 1);
+    assert_eq!(b.expect("second").len(), 1);
+    assert_eq!(c.expect("third").len(), 1);
+    assert_eq!(
+        provider.peak.load(Ordering::SeqCst),
+        1,
+        "concurrent sessions on the same entity must run one rewrite at a time"
+    );
+    provider.peak.store(0, Ordering::SeqCst);
+    let (h1, h2, o1) = tokio::join!(
+        rewrite_touched(&env, std::slice::from_ref(&leaf), &msg_b, &hot_b),
+        rewrite_touched(&env, std::slice::from_ref(&leaf), &msg_b, &hot_b),
+        rewrite_touched(&env, std::slice::from_ref(&leaf), &msg_o, &other),
+    );
+    assert_eq!(h1.expect("hot 1").len(), 1);
+    assert_eq!(h2.expect("hot 2").len(), 1);
+    assert_eq!(o1.expect("other").len(), 1);
+    assert_eq!(
+        provider.peak.load(Ordering::SeqCst),
+        2,
+        "waiting on a hot entity must not block another entity from using the remaining permit"
+    );
 }
 
 fn rewrite_config(rewrite_concurrency: u32) -> config::Config {
@@ -802,6 +920,15 @@ struct Ledger {
     marks: std::collections::HashMap<Uuid, AppliedMark>,
     fail_once: Uuid,
     failed: bool,
+    change: Change,
+    seen: Vec<Option<String>>,
+}
+
+#[derive(Clone, Copy)]
+enum Change {
+    Never,
+    EveryWrite,
+    Merged,
 }
 
 struct RetryStore {
@@ -810,14 +937,24 @@ struct RetryStore {
 
 impl RetryStore {
     fn new(fail_once: Uuid) -> Self {
+        Self::changing(fail_once, Change::Never)
+    }
+
+    fn changing(fail_once: Uuid, change: Change) -> Self {
         Self {
             ledger: std::sync::Arc::new(Mutex::new(Ledger {
                 applies: std::collections::HashMap::new(),
                 marks: std::collections::HashMap::new(),
                 fail_once,
                 failed: false,
+                change,
+                seen: Vec::new(),
             })),
         }
+    }
+
+    async fn seen(&self) -> Vec<Option<String>> {
+        self.ledger.lock().await.seen.clone()
     }
 
     async fn applies(&self, id: Uuid) -> usize {
@@ -959,6 +1096,7 @@ struct MarkLease {
 impl EntityLease for MarkLease {
     async fn page(&mut self) -> Result<EntityPage, EntityStoreError> {
         Ok(EntityPage {
+            seen: "read".to_owned(),
             summary: String::new(),
             article: String::new(),
             facts: Vec::new(),
@@ -977,6 +1115,16 @@ impl EntityLease for MarkLease {
         _now: Timestamp,
     ) -> Result<PublishOutcome, EntityStoreError> {
         let mut ledger = self.ledger.lock().await;
+        ledger.seen.push(body.seen.clone());
+        match ledger.change {
+            Change::EveryWrite if body.seen.is_some() => {
+                return Ok(PublishOutcome::Stale(Box::new(
+                    named_entity(self.id, "changing").view,
+                )));
+            }
+            Change::Merged => return Err(EntityStoreError::Changed(self.id)),
+            Change::Never | Change::EveryWrite => {}
+        }
         if self.id == ledger.fail_once && !ledger.failed {
             ledger.failed = true;
             drop(ledger);

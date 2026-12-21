@@ -353,6 +353,7 @@ async fn rewrite_body(
     let id = super::uid(FAIL_REWRITE)?;
     let conversation = super::uid(super::CONVERSATION)?;
     Ok(GitAttempt::Rewrite(StoredRewrite {
+        seen: None,
         summary: "A later fault.".to_owned(),
         article: "Kept off the page.".to_owned(),
         facts: Vec::new(),

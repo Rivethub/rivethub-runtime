@@ -118,6 +118,49 @@ pub(crate) async fn shared_visible(
     Ok(guarded)
 }
 
+pub(crate) async fn try_shared_visible(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: &[Uuid],
+) -> Result<bool, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(true);
+    }
+    let store_ok: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock_shared($1, $2)")
+        .bind(STORE_LOCK_CLASS)
+        .bind(STORE_REFERENCE)
+        .fetch_one(&mut **tx)
+        .await?;
+    if !store_ok {
+        return Ok(false);
+    }
+    let before = inputs(tx, ids).await?;
+    let keys: BTreeSet<_> = before
+        .iter()
+        .map(|input| input.conversation_id.unwrap_or(input.id))
+        .collect();
+    for key in keys {
+        let locked: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock_shared($1, hashtext($2::text))")
+                .bind(LOCK_CLASS)
+                .bind(key.to_string())
+                .fetch_one(&mut **tx)
+                .await?;
+        if !locked {
+            return Ok(false);
+        }
+    }
+    let after = inputs(tx, ids).await?;
+    for current in after {
+        let Some(old) = find_input(&before, &current.id) else {
+            continue;
+        };
+        if old != &current {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) async fn shared(
     tx: &mut Transaction<'_, Postgres>,
     ids: &[Uuid],

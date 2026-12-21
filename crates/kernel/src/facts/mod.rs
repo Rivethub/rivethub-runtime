@@ -1,4 +1,5 @@
 mod fields;
+mod repeats;
 mod state;
 
 use ::values::SessionKey;
@@ -16,6 +17,10 @@ pub use self::fields::Evidence;
 pub use self::fields::FactId;
 pub use self::fields::FactKey;
 pub use self::fields::FactValue;
+pub use self::repeats::Author;
+pub use self::repeats::StoredClaim;
+pub use self::repeats::adds_nothing;
+pub use self::repeats::repeats;
 pub use self::state::CONFLICT_WINDOW;
 pub use self::state::FactChange;
 pub use self::state::FactEvent;
@@ -98,6 +103,7 @@ pub struct Claim {
 pub struct SessionLink {
     pub entity: TopicId,
     pub session: SessionKey,
+    pub at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

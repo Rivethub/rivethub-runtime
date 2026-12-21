@@ -487,6 +487,7 @@ async fn entity_keeps_the_old_article(opened: &Opened) -> TestResult {
     lease
         .apply(
             &StoredRewrite {
+                seen: None,
                 summary: "New entity prose.".to_owned(),
                 article: "New entity article.".to_owned(),
                 facts: vec![PreparedFact {

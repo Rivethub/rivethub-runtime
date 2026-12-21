@@ -13,6 +13,7 @@ pub mod embed;
 mod embedding_store;
 mod entity_builder;
 pub mod error;
+pub mod fact_repeats;
 mod facts;
 mod flagged;
 mod graphile;
@@ -32,6 +33,7 @@ mod search_complete;
 mod search_content;
 mod search_details;
 mod search_fts;
+mod search_lanes;
 mod search_literal;
 mod search_recent;
 mod search_sql;
@@ -97,7 +99,7 @@ pub use queue::PostgresQueue;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
-pub const SCHEMA_VERSION: i64 = 87;
+pub const SCHEMA_VERSION: i64 = 88;
 pub(crate) const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug)]
@@ -113,6 +115,7 @@ pub struct PostgresMemory {
     backfills: std::sync::Arc<backfills::Backfills>,
     summaries_written: tokio::sync::broadcast::Sender<kernel::memory::WrittenSummary>,
     missing: MissingModels,
+    search_forks: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -122,10 +125,12 @@ pub struct MissingModels {
 }
 
 const SUMMARY_WRITTEN_BUFFER: usize = 256;
+const SEARCH_FORK_SHARE: usize = 4;
 
 impl PostgresMemory {
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
+        let search_forks = pool.options().get_max_connections() as usize / SEARCH_FORK_SHARE;
         Self {
             own_weight: 1.25,
             wiki_directory: None,
@@ -138,6 +143,7 @@ impl PostgresMemory {
             backfills: std::sync::Arc::default(),
             summaries_written: tokio::sync::broadcast::channel(SUMMARY_WRITTEN_BUFFER).0,
             missing: MissingModels::default(),
+            search_forks: std::sync::Arc::new(tokio::sync::Semaphore::new(search_forks)),
         }
     }
 
